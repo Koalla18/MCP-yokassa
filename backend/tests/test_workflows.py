@@ -175,3 +175,17 @@ def test_model_clarification_blocks_approval_and_reuses_unchanged_investigation(
             assert result["investigation"]["proposed_action"] == "request_clarification"
         assert model.calls == 1
         assert post(c,"cases/"+CASE+"/approve",APPROVAL).status_code == 409
+
+def test_register_and_resume_empty_profile_without_other_merchants(path):
+    with opened(path) as c:
+        form = {"id":"atelier","name":"Ателье","business_type":"workshop"}
+        result = post(c,"profiles",form).json()
+        assert {"id":"atelier","name":"Ателье"} in result["profiles"]
+        assert post(c,"profiles",form).status_code == 409
+        assert c.get("/api/workspace/atelier").json()["policy"]["mode"] == "shadow"
+        c.post("/api/workspace/atelier/import",json={"rows":[IMPORT]}).raise_for_status()
+    with opened(path) as c:
+        data = c.get("/api/workspace/atelier").json()
+        assert [r["entity_id"] for r in data["obligations"]] == ["IM-55"]
+        assert data["payments"] == [] and not data["actions"]
+        assert all(r["entity_id"] != "IM-55" for r in c.get(ROOT).json()["obligations"])

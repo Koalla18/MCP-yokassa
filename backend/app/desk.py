@@ -25,6 +25,13 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
     investigations = [dict(json.loads(r["result"]), case_id=r["case_id"], at=r["at"]) for r in db.execute(
         "SELECT case_id,at,result FROM investigations WHERE profile=? ORDER BY id DESC LIMIT 100", (profile,))]
     verified = [a for a in actions if a["currency"] == "RUB" and a["status"] == "succeeded" and a["verified_at"]]
+    profiles = dict(profiles or PROFILES)
+    for record in db.execute("SELECT profile,json_extract(source,'$.display_name') AS name FROM workspaces"):
+        if record["name"]:
+            profiles[record["profile"]] = record["name"]
+    metering = db.execute("""SELECT count(*) AS runs,count(json_extract(result,'$.usage.estimated_microusd')) AS measured,
+        sum(json_extract(result,'$.usage.estimated_microusd')) AS estimate
+        FROM investigations WHERE profile=? AND json_extract(result,'$.usage.calls')>0""",(profile,)).fetchone()
     obligations = result["obligations"]
     open_stages = {(c["entity_id"], c["stage"]) for c in cases}
     # Only trusted positive balances of existing stages enter the exposure calculation.
@@ -49,7 +56,8 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
         "metrics": {"currency":"RUB", "exposure_minor":sum(max(0,o["due_minor"]-o["paid_minor"]) for o in exposed),
                     "recoverable_minor":sum(c["balance_minor"] for c in collectible),
                     "recovered_minor":sum(a["amount_minor"] for a in verified), "recovered_count":len(verified),
-                    "prevented_count":blocked, "model_cost":None},
+                    "prevented_count":blocked, "model_cost":(metering["estimate"]/1_000_000 if metering["runs"] and metering["runs"]==metering["measured"] else None),
+                    "model_cost_unit":"USD (верхняя оценка)", "model_runs":metering["runs"]},
         "policy":{"mode":ws["mode"],"limit_minor":ws["limit_minor"],"currency":"RUB",
                   "version":ws["version"],"monitor_interval_seconds":INTERVAL},
         "integrations":[{"name":"Бизнес-реестр","status":"FIXTURE","detail":"Локальные синтетические обязательства и версии смет."},
@@ -59,7 +67,7 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
                          "detail":"Внешний провайдер настроен оператором." if ai_enabled else "Локальные правила. Внешний вызов модели не выполнялся."}],
         "csrf_token":csrf}
 
-def import_rows(db, profile, rows):
+def import_rows(db, profile, rows, principal):
     ws = workspace_row(db, profile)
     source = json.loads(ws["source"])
     entries = {(o["entity_id"], o["stage"]): o for o in source["obligations"]}
@@ -97,7 +105,7 @@ def import_rows(db, profile, rows):
             current["earliest_payment_at"] = row.earliest_payment_at.isoformat()
         current["revisions"].append({"revision":row.revision, "amount_minor":row.amount_minor,
             "effective_at":utcnow() if source.get("mode") == "LIVE MCP" else source["as_of"], "source":"approved_estimate","actor":"manager",
-            "evidence_id":f"operator-{record_id}-{row.revision}"})
+            "attested_by":principal,"evidence_id":f"operator-{record_id}-{row.revision}"})
         changed += 1
     if changed:
         db.execute("UPDATE workspaces SET source=? WHERE profile=?", (encode(source), profile))

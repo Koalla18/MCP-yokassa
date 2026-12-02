@@ -19,7 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .desk import INTERVAL, PROFILES, desk, import_rows
 from .domain import reconcile
-from .inputs import Approval, Body, BusinessImport, PolicyChange
+from .inputs import Approval, Body, BusinessImport, NewProfile, PolicyChange
 from .ledger import FixtureLedger
 from .live import TestShopLedger, TestStore
 from .sample_data import dataset
@@ -178,10 +178,26 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
                 audit(db,profile,"policy","Оператор изменил политику. Прежние согласия отозваны.")
         return snapshot(profile,actor)
 
+    @app.post(base+"/profiles")
+    def add_profile(profile: str, body: NewProfile, actor=Depends(session)):
+        if live:
+            raise HTTPException(403,"Профиль тестового магазина закреплён серверной конфигурацией")
+        with transaction(path,write=True) as db:
+            workspace_row(db,profile)
+            if db.execute("SELECT 1 FROM workspaces WHERE profile=?", (body.id,)).fetchone():
+                conflict("Такой профиль уже существует")
+            seed = {"profile":body.id,"display_name":body.name,"business_type":body.business_type,
+                    "custom_profile":True,"mode":"FIXTURE","merchant_id":"fixture-"+body.id,
+                    "as_of":utcnow(),"coverage":{"payments_complete":True,"refunds_complete":True,
+                    "business_complete":True},"obligations":[],"payments":[],"refunds":[]}
+            db.execute("INSERT INTO workspaces(profile,source,mode) VALUES (?,?,'shadow')", (body.id,encode(seed)))
+            audit(db,body.id,"onboarding","Создан профиль с пустым синтетическим реестром.")
+        return snapshot(profile,actor)
+
     @app.post(base+"/import")
     def business_import(profile: str, body: BusinessImport, actor=Depends(session)):
         with transaction(path,write=True) as db:
-            import_rows(db,profile,body.rows)
+            import_rows(db,profile,body.rows,actor[0])
         return snapshot(profile,actor)
 
     @app.post(base+"/cases/{case_id}/approve")

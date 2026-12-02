@@ -43,3 +43,8 @@ class BusinessImport(Body):
         if len({(r.entity_id, r.stage) for r in self.rows}) != len(self.rows):
             raise ValueError("Этап обязательства повторяется внутри импорта")
         return self
+
+class NewProfile(Body):
+    id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{2,31}$")]
+    name: Annotated[str, Field(min_length=2,max_length=60)]
+    business_type: Literal["studio","workshop"]

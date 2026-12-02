@@ -92,9 +92,13 @@ def migrate(path, profiles, dataset):
             raise RuntimeError("Unsupported database version")
         existing = db.execute("SELECT profile,source FROM workspaces").fetchall()
         for row in existing:
-            if row["profile"] not in profiles:
-                raise RuntimeError("Database belongs to another operator environment")
             stored = json.loads(row["source"])
+            if row["profile"] not in profiles:
+                if (dataset(next(iter(profiles))).get("mode") == "FIXTURE"
+                        and stored.get("mode") == "FIXTURE" and stored.get("custom_profile")
+                        and stored.get("merchant_id") == "fixture-" + row["profile"]):
+                    continue
+                raise RuntimeError("Database belongs to another operator environment")
             seed = dataset(row["profile"])
             if any(stored.get(k) != seed.get(k) for k in ("mode", "merchant_id", "history_start")):
                 raise RuntimeError("Database belongs to another shop or environment")
