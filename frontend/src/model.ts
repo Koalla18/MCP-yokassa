@@ -98,6 +98,7 @@ export interface Workspace {
     recovered_count?: number;
     model_cost?: number | null;
     model_cost_microusd?: number | null;
+    model_cost_by_currency?: Record<string, number | null>;
     model_runs?: number;
   };
   policy: Policy;

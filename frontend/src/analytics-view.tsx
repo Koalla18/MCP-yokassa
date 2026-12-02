@@ -26,7 +26,9 @@ export function Analytics({ data }: { data: Workspace }) {
   const { metrics: m } = data,
     patterns = casePatterns(data.cases);
   const { result, error } = scenario(inputs);
-  const measured = m.model_cost_microusd != null ? m.model_cost_microusd / 1e6 : m.model_cost;
+  const costs = Object.entries(m.model_cost_by_currency ?? {
+    USD: m.model_cost_microusd ?? (m.model_cost == null ? null : m.model_cost * 1e6),
+  });
   return (
     <div className="stack">
       <section className="panel">
@@ -101,7 +103,9 @@ export function Analytics({ data }: { data: Workspace }) {
             </div>
             <div>
               <dt>Стоимость модели, верхняя оценка</dt>
-              <dd>{measured == null ? "Нет данных" : quantity(measured, 6) + " USD"}</dd>
+              <dd>{costs.length ? costs.map(([currency, micro]) =>
+                micro == null ? currency + " · нет данных" : quantity(micro / 1e6, 6) + " " + currency
+              ).join(" / ") : "Нет данных"}</dd>
             </div>
           </dl>
           <p className="report-note">

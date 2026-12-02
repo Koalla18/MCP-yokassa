@@ -144,7 +144,7 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
     def snapshot(profile, actor):
         with transaction(path, write=True) as db:
             expire(db,profile)
-            return desk(db,profile,actor[1],ai_enabled=model is not None,profiles=profiles)
+            return desk(db,profile,actor[1],ai_model=model,profiles=profiles)
 
     @app.get("/api/health")
     def health():

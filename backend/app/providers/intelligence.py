@@ -143,7 +143,8 @@ async def investigate(case, provider=None, *, single_pass=False):
     inv = _basis(case)
     trace = []
     usage = {"calls": 0, "input_tokens": None, "output_tokens": None,
-             "estimated_microusd": None, "model": None}
+             "estimated_microusd": None, "estimated_microrub": None, "model": None,
+             "billing_currency": getattr(provider, "billing_currency", "USD") if provider else None}
     mode = "RULES"
     failure, suggestion = None, None
     if provider is not None:
@@ -162,19 +163,16 @@ async def investigate(case, provider=None, *, single_pass=False):
             messages = [{"role": "system", "content": INSTRUCTION},
                         {"role": "user", "content": json.dumps(compact)}]
             tools = _tools({} if single_pass else groups)
-            metered = True
+            totals = dict.fromkeys(("input_tokens", "output_tokens", "estimated_microusd", "estimated_microrub"), 0)
             async with asyncio.timeout(30):
                 for step in range(1 if single_pass else 4):
                     usage["calls"] += 1
                     turn = await provider.complete(deepcopy(messages), tools)
                     usage["model"] = turn.model
-                    metered = metered and turn.input_tokens is not None and turn.output_tokens is not None
-                    for key in ("input_tokens", "output_tokens", "estimated_microusd"):
-                        value = getattr(turn, key)
-                        if value is not None:
-                            usage[key] = (usage[key] or 0) + value
-                    if not metered:
-                        usage["input_tokens"] = usage["output_tokens"] = usage["estimated_microusd"] = None
+                    for key, previous in totals.items():
+                        value = getattr(turn, key, None)
+                        totals[key] = previous + value if previous is not None and value is not None else None
+                    usage.update(totals)
                     if turn.name == FINISH:
                         suggestion = _suggestion(turn.args, refs, observed)
                         _proposal(inv, suggestion, refs)
@@ -196,6 +194,8 @@ async def investigate(case, provider=None, *, single_pass=False):
             failure = str(exc) if isinstance(exc, ModelError) else "investigation_timeout"
             if failure == "budget_exhausted":
                 usage["calls"] -= 1
+            elif failure in {"model_response_unavailable", "investigation_timeout"}:
+                usage.update(input_tokens=None, output_tokens=None, estimated_microusd=None, estimated_microrub=None)
             inv.update(proposed_action="request_clarification", requires_human_review=True,
                        concise_explanation="Расследование передано оператору для проверки доказательств.",
                        missing_information=["Проверить доказательства по делу"])

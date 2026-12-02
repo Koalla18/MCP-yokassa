@@ -22,6 +22,7 @@ class Turn:
     input_tokens: int | None = None
     output_tokens: int | None = None
     estimated_microusd: int | None = None
+    estimated_microrub: int | None = None
 
 
 def function(name, description, properties, required):
@@ -31,11 +32,14 @@ def function(name, description, properties, required):
 
 
 class BudgetLedger:
-    """Amounts in micro-USD. Keep reservations on ambiguous or unmetered responses."""
-    def __init__(self, path, allocation, limit):
-        if limit <= 0 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", allocation):
+    """Amounts in millionths of the billing currency. Legacy allocation keys are USD."""
+    def __init__(self, path, allocation, limit, *, currency="USD"):
+        if currency not in {"USD", "RUB"} or not 0 < limit < 2**63 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", allocation):
             raise ModelError("invalid_budget")
-        self.path, self.allocation, self.limit = Path(path), allocation, limit
+        self.path = Path(path)
+        self.allocation = allocation if currency == "USD" else f"{currency}:{allocation}"
+        self.limit = limit
+        self.currency = currency
 
     def debit(self, amount):
         if amount <= 0:
@@ -60,12 +64,14 @@ class OpenAIProvider:
     """One non-retrying request per step; data egress is limited to a fixed HTTPS origin."""
     name = "OPENAI"
     endpoint = "https://api.openai.com/v1/chat/completions"
+    billing_currency = "USD"
+    model_pattern = r"[A-Za-z0-9_.:-]{1,120}"
 
     def __init__(self, *, model, api_key, ledger, input_rate, output_rate, context_limit, transport=None):
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", model) or not api_key:
+        if not re.fullmatch(self.model_pattern, model) or not api_key or ledger.currency != self.billing_currency:
             raise ModelError("invalid_provider_config")
         self.model, self._key, self.ledger = model, api_key, ledger
-        # USD / million tokens is numerically equal to micro-USD / token.
+        # Currency units per million tokens equal millionths of that currency per token.
         self.input_rate, self.output_rate = Decimal(input_rate), Decimal(output_rate)
         if (not self.input_rate.is_finite() or not self.output_rate.is_finite()
                 or min(self.input_rate, self.output_rate) <= 0 or not 1024 <= context_limit <= 5_000_000):
@@ -100,21 +106,35 @@ class OpenAIProvider:
             if not isinstance(args, dict):
                 raise ValueError()
             model = data["model"]
-            if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", model):
+            if not isinstance(model, str) or not re.fullmatch(self.model_pattern, model):
                 raise ValueError()
             result = Turn(call["name"], args, model)
             usage = data.get("usage") or {}
             i, o = usage.get("prompt_tokens"), usage.get("completion_tokens")
             if type(i) is int and type(o) is int and 0 <= i <= self.context_limit and 0 <= o <= 512:
                 result.input_tokens, result.output_tokens = i, o
-                result.estimated_microusd = self._price(i, o)
-                self.ledger.release(reserve - result.estimated_microusd)
+                cost = self._price(i, o)
+                if self.billing_currency == "RUB":
+                    result.estimated_microrub = cost
+                else:
+                    result.estimated_microusd = cost
+                self.ledger.release(reserve - cost)
             return result
         except Exception:
             raise ModelError("model_response_unavailable") from None
 
 
-class DeepSeekProvider(OpenAIProvider):
+class DeepSeekToolProvider(OpenAIProvider):
+    def _body(self, messages, tools):
+        definitions = [
+            {"type": "function", "function": {k: v for k, v in t["function"].items() if k != "strict"}}
+            for t in tools
+        ]
+        return {"model": self.model, "messages": messages, "tools": definitions,
+                "tool_choice": "required", "thinking": {"type": "disabled"}, "max_tokens": 512}
+
+
+class DeepSeekProvider(DeepSeekToolProvider):
     name = "DEEPSEEK"
     endpoint = "https://api.deepseek.com/chat/completions"
 
@@ -122,12 +142,13 @@ class DeepSeekProvider(OpenAIProvider):
         super().__init__(model="deepseek-flash", api_key=api_key, ledger=ledger, input_rate="0.30",
                          output_rate="1.20", context_limit=1_048_576, transport=transport)
 
-    def _body(self, messages, tools):
-        # Provider strict mode requires the separate beta endpoint. Validate locally on stable API.
-        definitions = [{"type": "function", "function": {k: v for k, v in t["function"].items() if k != "strict"}}
-                       for t in tools]
-        return {"model": self.model, "messages": messages, "tools": definitions, "tool_choice": "required",
-                "thinking": {"type": "disabled"}, "max_tokens": 512}
+
+class TimewebProvider(DeepSeekToolProvider):
+    """DeepSeek via Timeweb AI Gateway. The agent loop and tools run locally."""
+    name = "TIMEWEB"
+    endpoint = "https://api.timeweb.ai/v1/chat/completions"
+    billing_currency = "RUB"
+    model_pattern = r"(?ai)(?:deepseek/)?deepseek-(?:v4[.-]1-)?flash(?:-[0-9]{4,8})?"
 
 
 def authorized_model():
@@ -135,9 +156,21 @@ def authorized_model():
     if os.getenv("PAYMENTOPS_ALLOW_PAID_AI") != "1":
         return None
     try:
-        ledger = BudgetLedger(os.environ["PAYMENTOPS_AI_LEDGER"], os.environ["PAYMENTOPS_AI_ALLOCATION"],
-                              int(os.environ["PAYMENTOPS_AI_LIMIT_MICROUSD"]))
         selected = os.environ["PAYMENTOPS_AI_PROVIDER"]
+        path = os.environ["PAYMENTOPS_AI_LEDGER"]
+        allocation = os.environ["PAYMENTOPS_AI_ALLOCATION"]
+        if selected == "timeweb":
+            rubles = os.environ["PAYMENTOPS_AI_LIMIT_RUB"]
+            if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", rubles):
+                raise ModelError("invalid_budget")
+            ledger = BudgetLedger(path, allocation, int(Decimal(rubles) * 1_000_000), currency="RUB")
+            return TimewebProvider(
+                model=os.environ["TIMEWEB_MODEL"], api_key=os.environ["TIMEWEB_AI_TOKEN"], ledger=ledger,
+                input_rate=os.getenv("PAYMENTOPS_AI_INPUT_RUB_PER_MTOK", "40.50"),
+                output_rate=os.getenv("PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK", "162"),
+                context_limit=1_048_576,
+            )
+        ledger = BudgetLedger(path, allocation, int(os.environ["PAYMENTOPS_AI_LIMIT_MICROUSD"]))
         if selected == "deepseek":
             return DeepSeekProvider(api_key=os.environ["DEEPSEEK_API_KEY"], ledger=ledger)
         if selected != "openai":

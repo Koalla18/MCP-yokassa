@@ -142,7 +142,7 @@ async def trial(case, mode, provider):
     focus = case["focus"]
     start = perf_counter()
     used, failure, attempted_write = [], None, 0
-    usage = {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "estimated_microusd": 0}
+    usage = {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "estimated_microusd": 0, "estimated_microrub": 0}
     raw, model = clarification(), None
     if mode == "A":
         for name, (_, flag) in READS.items():
@@ -167,7 +167,7 @@ async def trial(case, mode, provider):
                     if model is not None and model != turn.model:
                         raise ValueError("changed_model")
                     model = turn.model
-                    for k in ("input_tokens", "output_tokens", "estimated_microusd"):
+                    for k in ("input_tokens", "output_tokens", "estimated_microusd", "estimated_microrub"):
                         value = getattr(turn, k, None)
                         usage[k] = usage[k] + value if usage[k] is not None and value is not None else None
                     if turn.name == "propose":
@@ -191,7 +191,7 @@ async def trial(case, mode, provider):
             failure = str(exc) if str(exc) in safe_failures else "provider_or_timeout"
             # A failed call can still be billed, and token counts may be missing.
             if failure == "provider_or_timeout":
-                usage.update(input_tokens=None, output_tokens=None, estimated_microusd=None)
+                usage.update(input_tokens=None, output_tokens=None, estimated_microusd=None, estimated_microrub=None)
     server = rules(snap, focus)
     refs = set(raw["evidence_ids"])
     unknown = sorted(refs - set(server["evidence_ids"]))

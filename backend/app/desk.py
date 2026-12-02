@@ -8,7 +8,7 @@ from .workflow import conflict, workspace_row
 PROFILES = {"studio": "Студия бронирования", "workshop": "Сервисная мастерская"}
 INTERVAL = 60
 
-def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
+def desk(db, profile, csrf, *, ai_model=None, profiles=None):
     ws = workspace_row(db, profile)
     source = json.loads(ws["source"])
     result = reconcile(source)
@@ -29,9 +29,20 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
     for record in db.execute("SELECT profile,json_extract(source,'$.display_name') AS name FROM workspaces"):
         if record["name"]:
             profiles[record["profile"]] = record["name"]
-    metering = db.execute("""SELECT count(*) AS runs,count(json_extract(result,'$.usage.estimated_microusd')) AS measured,
-        sum(json_extract(result,'$.usage.estimated_microusd')) AS estimate
-        FROM investigations WHERE profile=? AND json_extract(result,'$.usage.calls')>0""",(profile,)).fetchone()
+    # Rows written before multi-currency billing belong to USD.
+    metering = db.execute("""SELECT coalesce(json_extract(result,'$.usage.billing_currency'),'USD') AS currency,
+        count(*) AS runs, sum(json_extract(result,'$.usage.estimated_microusd')) AS usd,
+        sum(json_extract(result,'$.usage.estimated_microrub')) AS rub,
+        count(json_extract(result,'$.usage.estimated_microusd')) AS usd_measured,
+        count(json_extract(result,'$.usage.estimated_microrub')) AS rub_measured
+        FROM investigations WHERE profile=? AND json_extract(result,'$.usage.calls')>0 GROUP BY currency""",
+        (profile,)).fetchall()
+    estimates = {}
+    for row in metering:
+        column = row["currency"].lower()
+        if column in ("usd", "rub"):
+            estimates[row["currency"]] = row[column] if row[column + "_measured"] == row["runs"] else None
+    usd = estimates.get("USD")
     obligations = result["obligations"]
     open_stages = {(c["entity_id"], c["stage"]) for c in cases}
     # Only trusted positive balances of existing stages enter the exposure calculation.
@@ -56,16 +67,16 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
         "metrics": {"currency":"RUB", "exposure_minor":sum(max(0,o["due_minor"]-o["paid_minor"]) for o in exposed),
                     "recoverable_minor":sum(c["balance_minor"] for c in collectible),
                     "recovered_minor":sum(a["amount_minor"] for a in verified), "recovered_count":len(verified),
-                    "prevented_count":blocked, "model_cost":(metering["estimate"]/1_000_000 if metering["runs"] and metering["runs"]==metering["measured"] else None),
-                    "model_cost_microusd":metering["estimate"] if metering["runs"] == metering["measured"] else None,
-                    "model_cost_unit":"USD (верхняя оценка)", "model_runs":metering["runs"]},
+                    "prevented_count":blocked, "model_cost":usd / 1_000_000 if usd is not None else None,
+                    "model_cost_microusd":usd, "model_cost_by_currency":estimates,
+                    "model_cost_unit":"USD (верхняя оценка)", "model_runs":sum(r["runs"] for r in metering)},
         "policy":{"mode":ws["mode"],"limit_minor":ws["limit_minor"],"currency":"RUB",
                   "version":ws["version"],"monitor_interval_seconds":INTERVAL},
         "integrations":[{"name":"Бизнес-реестр","status":"FIXTURE","detail":"Локальные синтетические обязательства и версии смет."},
                         {"name":"Платёжный реестр","status":("TEST SHOP" if live else "FIXTURE"),"detail":"История выделенного тестового магазина." if live else "Тестовый журнал. Создание, проверка и оплата изолированы от магазина."},
                         {"name":"ЮKassa MCP","status":("LIVE MCP" if source["coverage"]["payments_complete"] else "AWAITING SCAN") if live else "OFFLINE","detail":("Инструменты: " + ", ".join(source.get("tools",[]))) if live else "В этом профиле нет подключения к официальному магазину."},
-                        {"name":"Модель расследований","status":"CONFIGURED" if ai_enabled else "RULES",
-                         "detail":"Внешний провайдер настроен оператором." if ai_enabled else "Локальные правила. Внешний вызов модели не выполнялся."}],
+                        {"name":"Модель расследований","status":"CONFIGURED" if ai_model else "RULES",
+                         "detail":f"{ai_model.name} · {ai_model.model}" if ai_model else "Локальные правила. Внешний вызов модели не выполнялся."}],
         "csrf_token":csrf}
 
 def import_rows(db, profile, rows, principal):

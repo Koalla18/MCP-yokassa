@@ -62,8 +62,8 @@ def score(report, keys):
             if key.get("pair"):
                 pair_rows[key["pair"]].append(correct)
         check(all(len(pair) == 2 for pair in pair_rows.values()), "semantic pair must contain two cases")
-        usage = {k: sum(r[k] for r in rows) if all(r[k] is not None for r in rows) else None
-                 for k in ("model_calls", "input_tokens", "output_tokens", "estimated_microusd", "elapsed_ms")}
+        usage = {k: sum(r[k] for r in rows) if all(r.get(k) is not None for r in rows) else None
+                 for k in ("model_calls", "input_tokens", "output_tokens", "estimated_microusd", "estimated_microrub", "elapsed_ms")}
         batches.append({"mode": mode, "seed": seed, "n": len(rows), **totals, **usage,
                         "semantic_pairs": len(pair_rows), "correct_pairs": sum(all(v) for v in pair_rows.values()),
                         "observed_models": sorted({r["model"] for r in rows if r["model"]})})
