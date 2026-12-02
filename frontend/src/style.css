@@ -1449,3 +1449,24 @@ details {
     border-top: 1px solid var(--divider);
   }
 }
+.field-map {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+}
+.field-map legend {
+  font-weight: 650;
+  font-size: 13px;
+}
+.field-map small {
+  color: var(--muted);
+}
+.field-map > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}

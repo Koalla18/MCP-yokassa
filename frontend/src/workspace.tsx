@@ -184,11 +184,11 @@ export function App() {
     (detail ? "Запись завершена" : section.name === "Обзор" ? "Финансовый обзор" : section.name);
   const selectCase = (c: Case) => navigate("cases", c.id);
   const profileName = data?.profiles.find((p) => p.id === data.profile)?.name;
-  const switchProfile = (value: string) => {
+  const switchProfile = (value: string, view: View = "overview") => {
     if (lock.current) return;
     setData(null);
     setProfile(value);
-    navigate("overview");
+    navigate(view);
     setNav(false);
   };
   return (
@@ -395,7 +395,14 @@ export function App() {
               {route.view === "policy" && (
                 <PolicyPanel data={data} run={run} busy={busy} key={data.policy.version} />
               )}
-              {route.view === "integrations" && <Integrations data={data} run={run} busy={busy} />}
+              {route.view === "integrations" && (
+                <Integrations
+                  openProfile={(id) => switchProfile(id, "integrations")}
+                  data={data}
+                  run={run}
+                  busy={busy}
+                />
+              )}
             </div>
           )}
         </main>

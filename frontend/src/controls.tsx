@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { FileUp, Radio, Search, ShieldCheck } from "lucide-react";
+import { CreateProfile, ImportPanel } from "./onboarding";
+import { useState } from "react";
+import { Radio, Search, ShieldCheck } from "lucide-react";
 import { ActionRow, type Command } from "./detail";
 import { Badge, Empty, Modal, label } from "./presentation";
 import { modes, money, parsedMinor, type Case, type Workspace, type Obligation } from "./model";
@@ -241,96 +242,17 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
     </div>
   );
 }
-type ImportRow = {
-  entity_id: string;
-  title: string;
-  stage: string;
-  amount_minor: number;
-  currency: string;
-  due_at: string;
-  revision: number;
-  earliest_payment_at?: string;
-};
 export function Integrations({
   data,
   run,
   busy,
+  openProfile,
 }: {
   data: Workspace;
   run: Command;
   busy: boolean;
+  openProfile: (id: string) => void;
 }) {
-  const [file, setFile] = useState<{ name: string; rows: ImportRow[] } | null>(null),
-    [error, setError] = useState(""),
-    [confirm, setConfirm] = useState(false);
-  const read = async (f?: File) => {
-    setFile(null);
-    setError("");
-    if (!f) return;
-    try {
-      if (f.size > 1_000_000) throw Error("Максимальный размер файла — 1 МБ.");
-      const payload = JSON.parse(await f.text()),
-        rows = Array.isArray(payload) ? payload : payload.rows;
-      if (!Array.isArray(rows) || !rows.length || rows.length > 200)
-        throw Error("В файле ожидается от 1 до 200 строк.");
-      for (const [index, r] of rows.entries()) {
-        if (
-          data.mode === "LIVE MCP" &&
-          (!r ||
-            typeof r.earliest_payment_at !== "string" ||
-            !/(?:Z|[+-]\d{2}:\d{2})$/.test(r.earliest_payment_at) ||
-            Number.isNaN(Date.parse(r.earliest_payment_at)))
-        )
-          throw Error(
-            "Для строки " +
-              (index + 1) +
-              " нужна граница истории earliest_payment_at с часовым поясом.",
-          );
-        if (
-          !r ||
-          ["entity_id", "title", "stage", "currency", "due_at"].some(
-            (k) => typeof r[k] !== "string" || !r[k].trim(),
-          ) ||
-          r.currency !== "RUB" ||
-          !Number.isSafeInteger(r.amount_minor) ||
-          r.amount_minor <= 0 ||
-          !Number.isSafeInteger(r.revision) ||
-          r.revision < 1
-        )
-          throw Error("Проверьте поля строки " + (index + 1) + ".");
-      }
-      setFile({
-        name: f.name,
-        rows: rows.map(
-          ({
-            entity_id,
-            title,
-            stage,
-            amount_minor,
-            currency,
-            due_at,
-            revision,
-            earliest_payment_at,
-          }: ImportRow) => ({
-            entity_id,
-            title,
-            stage,
-            amount_minor,
-            currency,
-            due_at,
-            revision,
-            ...(earliest_payment_at ? { earliest_payment_at } : {}),
-          }),
-        ),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось открыть файл");
-    }
-  };
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (file) setConfirm(true);
-  };
   return (
     <div className="stack">
       <section className="panel">
@@ -348,94 +270,9 @@ export function Integrations({
           </div>
         ))}
       </section>
+      {data.mode === "FIXTURE" && <CreateProfile busy={busy} run={run} onCreated={openProfile} />}
       {["FIXTURE", "LIVE MCP"].includes(data.mode) && (
-        <section className="panel">
-          <div className="panel-head">
-            <h2>Импорт обязательств</h2>
-            <FileUp size={19} />
-          </div>
-          <form onSubmit={submit} className="panel-pad form">
-            <p>
-              Загрузите согласованные этапы синтетических заказов текущего профиля. Суммы
-              указываются в копейках.{" "}
-              {data.mode === "LIVE MCP" &&
-                "Для каждой строки укажите earliest_payment_at — самое раннее возможное поступление по этапу с часовым поясом."}
-            </p>
-            <label>
-              Файл JSON
-              <input
-                type="file"
-                accept=".json,application/json"
-                onChange={(e) => void read(e.target.files?.[0])}
-              />
-            </label>
-            <details>
-              <summary>Формат строки</summary>
-              <pre>
-                {JSON.stringify(
-                  {
-                    entity_id: "EX-203",
-                    title: "Заказ EX-203",
-                    stage: "full",
-                    amount_minor: 690000,
-                    currency: "RUB",
-                    due_at: "2026-12-01T10:00:00Z",
-                    revision: 1,
-                    ...(data.mode === "LIVE MCP"
-                      ? { earliest_payment_at: "2026-11-01T00:00:00Z" }
-                      : {}),
-                  },
-                  null,
-                  2,
-                )}
-              </pre>
-              <small>Оберните строки в массив JSON.</small>
-            </details>
-            {error && <p role="alert">{error}</p>}
-            <button className="secondary-btn" disabled={busy || !file}>
-              <FileUp size={14} />
-              Проверить импорт
-            </button>
-          </form>
-        </section>
-      )}
-      {confirm && file && (
-        <Modal title="Подтвердить импорт" onClose={() => setConfirm(false)}>
-          <div className="panel-pad">
-            <p>
-              {file.name} · строк {file.rows.length}. Источник обязательств FIXTURE, профиль{" "}
-              {data.profiles.find((p) => p.id === data.profile)?.name}.
-            </p>
-            <p>
-              Подтверждая импорт, вы принимаете указанные суммы и редакции как согласованные
-              бизнесом.
-            </p>
-            <ul className="preview">
-              {file.rows.slice(0, 10).map((r, i) => (
-                <li key={i}>
-                  {r.entity_id} · {label(r.stage)} · {money(r.amount_minor, r.currency)}
-                </li>
-              ))}
-            </ul>
-            <div className="button-group">
-              <button
-                className="primary"
-                disabled={busy}
-                onClick={async () => {
-                  if (await run("import", { rows: file.rows }, "Обязательства импортированы")) {
-                    setConfirm(false);
-                    setFile(null);
-                  }
-                }}
-              >
-                Импортировать {file.rows.length} строк
-              </button>
-              <button className="secondary-btn" onClick={() => setConfirm(false)}>
-                Отмена
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ImportPanel data={data} run={run} busy={busy} />
       )}
     </div>
   );
