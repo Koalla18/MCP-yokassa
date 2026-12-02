@@ -96,6 +96,9 @@ export interface Workspace {
     currency: string;
     prevented_count?: number;
     recovered_count?: number;
+    model_cost?: number | null;
+    model_cost_microusd?: number | null;
+    model_runs?: number;
   };
   policy: Policy;
   integrations: { name: string; status: string; detail: string }[];

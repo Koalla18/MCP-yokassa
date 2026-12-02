@@ -1470,3 +1470,113 @@ details {
   gap: 12px;
   margin-top: 12px;
 }
+.kpi-report {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.kpi-report > div {
+  padding: 17px 20px;
+  border-right: 1px solid var(--divider);
+}
+.kpi-report > div:last-child {
+  border: 0;
+}
+.kpi-report small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.kpi-report strong {
+  display: block;
+  font-size: clamp(22px, 2.3vw, 34px);
+  letter-spacing: -0.04em;
+  margin: 7px 0;
+}
+.kpi-report p,
+.report-note,
+.scenario-result p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.report-note {
+  padding: 0 20px 18px;
+}
+.patterns {
+  display: grid;
+  gap: 13px;
+}
+.patterns > div > div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.patterns progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  appearance: none;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-top: 6px;
+  background: #e4e9dc;
+  color: #78936b;
+}
+.patterns progress::-webkit-progress-bar {
+  background: #e4e9dc;
+}
+.patterns progress::-webkit-progress-value {
+  background: #78936b;
+}
+.patterns progress::-moz-progress-bar {
+  background: #78936b;
+}
+.scenario {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(200px, 1fr);
+  gap: 16px;
+  padding: 18px 20px;
+}
+.scenario-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+}
+.scenario-result {
+  background: #f1f4e9;
+  padding: 14px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  align-self: start;
+}
+.scenario-result h3 {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.scenario-result .receipt {
+  margin-bottom: 0;
+}
+.case-tags .secondary-btn {
+  order: 2;
+  margin-left: auto;
+}
+@media (max-width: 760px) {
+  .scenario,
+  .kpi-report {
+    grid-template-columns: 1fr;
+  }
+  .kpi-report > div {
+    border-right: 0;
+    border-bottom: 1px solid var(--divider);
+    padding: 12px 16px;
+  }
+  .scenario-fields {
+    grid-template-columns: 1fr;
+  }
+  .scenario {
+    padding: 14px;
+  }
+  .case-tags .secondary-btn {
+    margin-left: 0;
+  }
+}
