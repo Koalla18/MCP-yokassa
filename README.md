@@ -45,18 +45,37 @@ umask 077
 
 Основное подключение DeepSeek V4.1 Flash проходит через Timeweb Cloud AI Gateway. В «ИИ-сервисы → AI Gateway → Подключение» выберите модель и скопируйте значение `model` в `TIMEWEB_MODEL`. Во вкладке «API-ключи» выпустите ключ шлюза и сохраните на сервере в `TIMEWEB_AI_TOKEN`. После согласования бюджета укажите сумму в рублях в `PAYMENTOPS_AI_LIMIT_RUB` и включите `PAYMENTOPS_ALLOW_PAID_AI=1`. Приложение показывает рублёвую оценку отдельно от прежних долларовых запусков. Платёжный профиль FIXTURE подходит для первой проверки модели без ЮKassa. [Панель Timeweb](https://timeweb.cloud/my/cloud-ai/gateway) · [Серверные параметры и лимит](docs/providers.md)
 
+## Автономный запуск ядра без веб-интерфейса (Headless CLI)
+
+Агентное ядро и прикладные сценарии работают напрямую через CLI без FastAPI и браузера:
+
+```sh
+.venv/bin/python -m backend.app.presentation.cli overview --profile studio
+.venv/bin/python -m backend.app.presentation.cli scan --profile studio
+.venv/bin/python -m backend.app.presentation.cli investigate --profile studio --case-id ob:BR-1042:full
+.venv/bin/python -m backend.app.presentation.cli approve --profile studio --case-id ob:BR-1042:full --revision 2 --amount-minor 690000
+.venv/bin/python -m backend.app.presentation.cli execute --profile studio --action-id <action_id>
+.venv/bin/python -m backend.app.presentation.cli settle --profile studio --action-id <action_id>
+.venv/bin/python -m backend.app.presentation.cli verify --profile studio --action-id <action_id>
+```
+
+Ключ `--db /path/to/file.sqlite` позволяет запускать изолированные репетиции.
+
 ## Воспроизводимые проверки
 
 ```sh
 .venv/bin/python -m pytest -q backend/tests
 npm --prefix frontend test
-.venv/bin/python -m evaluations.open_regression
+npm --prefix frontend run build
+.venv/bin/python -m evaluations.open_regression --seed 42
+.venv/bin/python -m evaluations.blind --open --modes A --seeds 17 23 41 --output /tmp/paymentops-open-rules.json
+.venv/bin/python -m evaluations.score /tmp/paymentops-open-rules.json --open
 .venv/bin/python -m tests.browser_journey
 ```
 
-Браузерная проверка поднимает собственный сервер на свободном порту с временной синтетической базой. По умолчанию она использует Chrome. Для установленного через Playwright Chromium укажите --channel chromium. Открытая колода K1–K10 проверяет классификацию, допустимые предложения и точность сумм. Для слепой оценки A/B/C вход и ключ ответов готовит независимый оценщик. [Протокол эксперимента](docs/evaluation.md)
+Набор `backend/tests` включает автоматические AST-тесты архитектурных границ (`test_architecture.py`), тесты домена и политики, единого агентного движка, headless Use Cases/CLI, SQLite-миграций и локального транспорта официального MCP SDK. Браузерная проверка (`tests.browser_journey`) требует установленного Playwright и поднимает собственный сервер на свободном порту с временной синтетической базой (по умолчанию Chrome; для Chromium укажите `--channel chromium`). Открытая колода K1–K10 проверяет классификацию, допустимые предложения и точность сумм. Для слепой оценки A/B/C вход и ключ ответов готовит независимый оценщик. [Протокол эксперимента](docs/evaluation.md)
 
-В репозитории проверены локальные сценарии и транспорт официального SDK на сервере в памяти. Проверка настоящего магазина, фактического качества ответов DeepSeek и измерение времени оператора требуют отдельных прогонов. Доказательная база для промышленной эксплуатации и конкурсный допуск оцениваются отдельно.
+В репозитории локально проверены домен, политика, единый агентный движок, headless CLI, SQLite-хранилище, клиент официального MCP SDK на сервере в памяти, адаптеры LLM на mock transport и сборка/тесты UI. Проверка реального тестового магазина (`https://mcp.yookassa.ru`), фактического качества ответов платной LLM (Timeweb / DeepSeek / OpenAI) и измерение времени оператора требуют разрешённых серверных секретов и отдельных прогонов. Доказательная база для промышленной эксплуатации и конкурсный допуск оцениваются отдельно.
 
 Последний локальный прогон и границы проверки зафиксированы в [протоколе приёмки](docs/acceptance.md). В разделе «Аналитика» доступны причины инцидентов и сценарная экономика с вводимыми предположениями. Карточка дела позволяет выгрузить обезличенные доказательства.
 
