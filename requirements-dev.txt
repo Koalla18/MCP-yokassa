@@ -1,0 +1,5 @@
+-c constraints.txt
+-r requirements.txt
+-r requirements-provider.txt
+pytest>=8,<10
+playwright>=1.50,<2
