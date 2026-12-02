@@ -1,0 +1,37 @@
+# VCS & IDE
+.git
+.gitignore
+.idea
+.vscode
+*.swp
+.DS_Store
+
+# Python caches & local virtualenvs
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+
+# Node build outputs & local deps (built inside frontend Dockerfile)
+frontend/node_modules
+frontend/dist
+
+# Runtime data, secrets, local SQLite files
+var/
+*.sqlite
+*.sqlite3
+*.db
+.env
+.env.*
+!.env.example
+
+# Non-runtime docs, benchmarks, screenshots, agent skills
+docs/
+evaluations/
+tests/
+skills/
+*.png
+*.jpg

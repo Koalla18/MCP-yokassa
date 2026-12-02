@@ -1,0 +1,43 @@
+{
+	admin off
+	# Optional ACME email for Let's Encrypt renewal alerts in HTTPS domain mode:
+	# email ops@example.com
+}
+
+# Local HTTP mode (default): CADDY_SITE_ADDRESS=:80
+# Automatic HTTPS domain mode: CADDY_SITE_ADDRESS=ops.example.com
+{$CADDY_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 512KB
+		}
+		reverse_proxy backend:8787 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy frontend:8080 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 15s
+			}
+		}
+	}
+
+	handle_errors {
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}

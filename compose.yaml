@@ -1,0 +1,159 @@
+name: paymentops
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-production}
+  APP_DOMAIN: ${APP_DOMAIN:-localhost}
+  APP_ALLOWED_HOSTS: ${APP_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+  BACKEND_HOST: 0.0.0.0
+  BACKEND_PORT: "8787"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  PAYMENTOPS_AUTO_MIGRATE: "0"
+  # Compose always connects backend/migrate to the internal postgres service.
+  DATABASE_URL: ""
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-paymentops}
+  POSTGRES_USER: ${POSTGRES_USER:-paymentops}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paymentops}
+  # Safe defaults: local fixture mode, zero external financial writes, zero paid LLM calls.
+  PAYMENTOPS_SOURCE: ${PAYMENTOPS_SOURCE:-FIXTURE}
+  PAYMENTOPS_PROFILE: ${PAYMENTOPS_PROFILE:-studio}
+  PAYMENTOPS_TEST_READS: ${PAYMENTOPS_TEST_READS:-0}
+  PAYMENTOPS_TEST_WRITES: ${PAYMENTOPS_TEST_WRITES:-0}
+  PAYMENTOPS_TEST_SHOP_ID: ${PAYMENTOPS_TEST_SHOP_ID:-}
+  PAYMENTOPS_TEST_HISTORY_START: ${PAYMENTOPS_TEST_HISTORY_START:-}
+  PAYMENTOPS_DEDICATED_STORE_FULL_HISTORY: ${PAYMENTOPS_DEDICATED_STORE_FULL_HISTORY:-0}
+  PAYMENTOPS_OPERATOR_PASSWORD: ${PAYMENTOPS_OPERATOR_PASSWORD:-}
+  YOOKASSA_MCP_TOKEN: ${YOOKASSA_MCP_TOKEN:-}
+  PAYMENTOPS_ALLOW_PAID_AI: ${PAYMENTOPS_ALLOW_PAID_AI:-0}
+  PAYMENTOPS_AI_PROVIDER: ${PAYMENTOPS_AI_PROVIDER:-timeweb}
+  PAYMENTOPS_AI_ALLOCATION: ${PAYMENTOPS_AI_ALLOCATION:-timeweb-pilot}
+  PAYMENTOPS_AI_LIMIT_RUB: ${PAYMENTOPS_AI_LIMIT_RUB:-}
+  PAYMENTOPS_AI_INPUT_RUB_PER_MTOK: ${PAYMENTOPS_AI_INPUT_RUB_PER_MTOK:-40.50}
+  PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK: ${PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK:-162}
+  TIMEWEB_MODEL: ${TIMEWEB_MODEL:-}
+  TIMEWEB_AI_TOKEN: ${TIMEWEB_AI_TOKEN:-}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  PAYMENTOPS_AI_LIMIT_MICROUSD: ${PAYMENTOPS_AI_LIMIT_MICROUSD:-}
+
+services:
+  postgres:
+    image: postgres:17.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-paymentops}
+      POSTGRES_USER: ${POSTGRES_USER:-paymentops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paymentops}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-paymentops} -d $${POSTGRES_DB:-paymentops}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  migrate:
+    image: paymentops-backend:local
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    restart: "no"
+    environment: *backend-env
+    command:
+      - sh
+      - -c
+      - "python -m backend.app.presentation.cli migrate && python -m backend.app.presentation.cli seed"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend_net
+
+  backend:
+    image: paymentops-backend:local
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - backend_net
+      - edge_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    restart: unless-stopped
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  caddy:
+    image: caddy:2.9.1-alpine
+    restart: unless-stopped
+    environment:
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-:80}
+      CADDY_EMAIL: ${CADDY_EMAIL:-}
+    ports:
+      - "${CADDY_HTTP_PORT:-8080}:80"
+      - "${CADDY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    networks:
+      - edge_net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://127.0.0.1:80/api/health/live 2>/dev/null || nc -z 127.0.0.1 443",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+networks:
+  backend_net:
+    driver: bridge
+    internal: true
+  edge_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
