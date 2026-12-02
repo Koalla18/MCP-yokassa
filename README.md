@@ -1,84 +1,181 @@
 # PaymentOps Autopilot
 
-Рабочее место для сверки обязательств бизнеса с платёжной историей. Видно, какой этап оплачен, где зависла попытка, почему возникла предполагаемая переплата и какую сумму допустимо предложить к оплате. Для каждого решения доступны исходные доказательства, для каждого исполнения — согласие и проверенное состояние.
+**PaymentOps Autopilot** — автономный интеллектуальный агент и операторское рабочее место для двусторонней сверки коммерческих обязательств с фактическими платежами и возвратами на базе официального **MCP ЮKassa**.
 
-![Финансовый обзор синтетической студии](docs/screens/overview.jpg)
+Продукт сопоставляет согласованные редакции смет/договоров с платёжной историей, отличает переплату одного этапа от оплаты двух разных этапов, расследует неоднозначные инциденты единым агентным движком (`AgentOrchestrator`) и допускает выставление нового платежа **только** после детерминированной проверки серверной политики (`PolicyEngine`) и одноразового подтверждения оператора.
 
-## Локальный запуск
+## Ключевые возможности и принципы безопасности
 
-Проверено на macOS с Python 3.13, Node.js 25 и локальным Chrome. Для браузерной части нужен Node.js не ниже 22.14. Из корня чистой копии выполните:
+- **Двусторонняя детерминированная сверка**: находит неоплаченные этапы, переплаты, нераспределённые поступления, конфликты валют, неполные выгрузки, активные попытки и открытые возвраты.
+- **Единый агентный движок (`AgentOrchestrator`)**: работает с типизированным `ParsedSnapshot` и read-only инструментами в production (HTTP, Headless CLI, фоновый мониторинг) и в слепой оценке (`evaluations/blind.py`).
+- **Fail-closed финансовая политика**: денежные суммы в целых минорных единицах (`BIGINT`), криптографический отпечаток согласования, частичный уникальный индекс PostgreSQL (`uq_recovery_actions_active_claim`), запрет автоповтора `create_payment` при `uncertain` и подсчёт `recovered_minor` только после независимого `verify`.
+- **Отсутствие опасных автодействий**: автоматические возвраты, отмены ссылок, выплаты и списания отсутствуют. Внешние записи (`PAYMENTOPS_TEST_WRITES=0`) и платные вызовы LLM (`PAYMENTOPS_ALLOW_PAID_AI=0`) отключены по умолчанию.
+- **Никакого собственного MCP-сервера**: официальный MCP ЮKassa (`https://mcp.yookassa.ru`) подключается строго как внешний клиент через официальный Python SDK.
 
-```sh
-umask 077
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
-npm --prefix frontend ci
-npm --prefix frontend run build
-.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8787
+## Текущий статус интеграций
+
+| Компонент | Статус | Подтверждение |
+| --- | --- | --- |
+| Локальный режим `FIXTURE` + правила `RULES` | Готов и проверен | 136 backend-тестов, 12 frontend-тестов, K1–K10 (10/10) |
+| PostgreSQL 17 + SQLAlchemy 2.x + Psycopg 3 + Alembic | Готов и проверен | Реальный `postgres:17.5-alpine`, advisory-lock миграции, конкурентные гонки |
+| Docker Compose + Caddy 2.9 reverse proxy | Готов и проверен | Полный E2E через `http://localhost:8080`, сохранение после рестарта, CLI |
+| Официальный MCP ЮKassa (`LIVE_TEST`) | Клиент и защита готовы; **живой магазин не проверялся** | Проверен на in-memory MCP SDK сервере и моках; нужен токен и `shopId` владельца |
+| Внешние LLM (Timeweb AI Gateway / DeepSeek / OpenAI) | Адаптеры и бюджет PostgreSQL готовы; **платные вызовы не выполнялись** | Проверены на mock-транспорте; нужны API-ключи и бюджет владельца |
+
+## Архитектура
+
+Модульный монолит из 5 слоёв с автоматическим AST-контролем границ ([`backend/tests/test_architecture.py`](backend/tests/test_architecture.py)):
+
+```mermaid
+flowchart LR
+    Edge["Caddy 2.9\n:8080 / :8443"] -->|"/api/*"| Pres["Presentation\nFastAPI · Headless CLI"]
+    Edge -->|"/*"| UI["React 19 + Vite SPA\nStatic Caddy"]
+    Pres --> App["Application\nUse Cases · AgentOrchestrator · Ports"]
+    Boot["Bootstrap\nAppContainer · MonitoringWorker"] --> App
+    Boot --> Infra["Infrastructure\nPostgreSQL 17 · Alembic · YooKassa MCP · LLM · Config"]
+    App --> Domain["Domain\nMoney · Reconcile · PolicyEngine"]
+    Infra --> Domain
+    Infra --> PG[("PostgreSQL 17.5\n(backend_net internal)")]
 ```
 
-Откройте [локальное приложение](http://127.0.0.1:8787). Сервер сам создаст SQLite в var/paymentops.sqlite и загрузит студию и мастерскую. Ключи для этого режима не нужны. Источник обозначен FIXTURE. Оба профиля используют фиксированное время синтетического финансового среза, а журнал оператора записывает действительное время. Задайте PAYMENTOPS_DB с путём к новому файлу, чтобы провести отдельную репетицию. Для разработки интерфейса работает Vite с командой `npm --prefix frontend run dev` и сервером API на порту 8787.
+Подробное описание слоёв и жизненного цикла действий см. в [docs/architecture.md](docs/architecture.md).
 
-## Что проверить за три минуты
+## Технологический стек
 
-1. В студии запустите сверку. У BR-1048 два успешных платежа по 5 100 ₽ относятся к одному этапу. Граф показывает основание проверки переплаты. У BR-1049 по 5 100 ₽ приходятся на два согласованных этапа. Оба этапа закрыты.
-2. Откройте дело BR-1042. Две старые попытки на 7 500 ₽ отменены. Новая подтверждённая смета — 6 900 ₽. Откройте доказательства и выберите «Расследовать». С отключённой моделью результат помечен RULES.
-3. Согласуйте точную сумму и исполните действие. После создания состояние pending. В синтетическом профиле смоделируйте оплату покупателем, затем нажмите «Проверить у источника». В обзоре появятся 6 900 ₽ валовых подтверждённых оплат после действий.
-4. Переключитесь в мастерскую. У заказов собственные этапы, источники и очередь. Через «Интеграции» можно создать пустой профиль, загрузить CSV, сопоставить поля и подтвердить импорт. Новый профиль начинает в режиме наблюдения. Настройте его политику перед финансовыми действиями.
+- **Backend**: Python 3.13, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Psycopg 3, Alembic, официальный `mcp` Python SDK (`1.30.0`), `httpx`.
+- **Хранилище**: PostgreSQL 17 (`postgres:17.5-alpine`) — 11 нормализованных таблиц, `JSONB` для вариативных метаданных, partial unique index и advisory locks.
+- **Frontend**: React 19, TypeScript 5.9, Vite 7, статическая раздача через non-root `caddy:2.9.1-alpine`.
+- **Инфраструктура и CI**: Docker Compose (`compose.yaml`, `compose.dev.yaml`), Caddy 2.9, `Makefile`, GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), `ruff`, `pytest`.
 
-## Реальный тестовый магазин
+## Структура репозитория
 
-Владелец создаёт отдельный онлайн-магазин в тестовом режиме, затем выпускает MCP-токен в разделе «Интеграция → Доступы к магазину». При выпуске токен виден один раз. Сохраните его в закрытом серверном окружении как YOOKASSA_MCP_TOKEN. Токен MCP может выпустить Владелец или Управляющий. Если блока «Токены для MCP-сервера» нет, проверьте в тестовом магазине «Настройки → Онлайн-касса»: отправка чеков должна быть отключена. [Тестовый магазин](https://yookassa.ru/docs/support/merchant/payments/implement/test-store) · [Выпуск токена MCP](https://yookassa.ru/developers/payment-acceptance/integration-scenarios/mcp-server/configuration)
-
-Скопируйте .env.example в закрытый .env.local. Для первичной диагностики укажите PAYMENTOPS_TEST_SHOP_ID и установите PAYMENTOPS_TEST_READS=1 после разрешения владельца. Диагностический клиент выполняет только чтения. Переменные для этой команды должны присутствовать в окружении процесса. Контракт и команда приведены в [руководстве по провайдерам](docs/providers.md).
-
-Для рабочего места магазина установите PAYMENTOPS_SOURCE=LIVE_TEST, PAYMENTOPS_PROFILE, PAYMENTOPS_TEST_HISTORY_START в ISO 8601 UTC и PAYMENTOPS_OPERATOR_PASSWORD (минимум 16 символов). Флаг PAYMENTOPS_DEDICATED_STORE_FULL_HISTORY=1 подтверждает выделенный магазин и охват финансовой истории с его начала. Поддерживается один магазин на базу. Сервер открывает отдельную var/test-shop.sqlite без синтетических платежей. При открытии браузера имя оператора — operator.
-
-```sh
-umask 077
-.venv/bin/python -m uvicorn backend.app.main:app --env-file .env.local --host 127.0.0.1 --port 8787
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── domain/           # Чистая доменная логика (Money, Reconcile, PolicyEngine)
+│   │   ├── application/      # Порты, Use Cases, единый агентный движок (agent/)
+│   │   ├── infrastructure/   # Config, PostgreSQL/ORM/UoW, Fixture, YooKassa MCP, LLM
+│   │   ├── presentation/     # FastAPI HTTP (http/) и standalone Headless CLI (cli.py)
+│   │   ├── bootstrap/        # AppContainer и MonitoringWorker
+│   │   └── main.py           # ASGI-фасад create_app()
+│   ├── migrations/           # Alembic-миграции PostgreSQL
+│   └── tests/                # Unit, AST-границы, Application, PostgreSQL и API тесты
+├── frontend/                 # Операторский SPA на React + TypeScript + Vite
+├── docker/                   # Multi-stage Dockerfiles и Caddyfiles (edge & frontend)
+├── evaluations/              # Открытая регрессия K1–K10 и слепой раннер A/B/C
+├── scripts/                  # provider_probe.py и migrate_sqlite_to_postgres.py
+├── docs/                     # Архитектура, БД, деплой, разработка, контракты, безопасность
+├── compose.yaml              # Production-like стек (PostgreSQL + migrate + backend + frontend + Caddy)
+├── compose.dev.yaml          # Dev-override (uvicorn --reload, Vite HMR, 127.0.0.1:5432)
+├── Makefile                  # Единые команды разработки, миграций и тестирования
+├── AGENTS.md                 # Инженерная инструкция для ИИ-агентов
+└── .env.example              # Шаблон конфигурации с безопасными значениями по умолчанию
 ```
 
-Начните в shadow с импорта обезличенных тестовых обязательств и сверки. Для конкретной тестовой операции владелец отдельно разрешает запись. Лишь затем включаются PAYMENTOPS_TEST_WRITES и assisted. Финальное согласие в карточке фиксирует этап, редакцию и точную сумму. Оплату покупатель подтверждает на странице ЮKassa. При пустой истории доступность get_payment по реальному ID можно проверить после появления разрешённого тестового платежа.
+## Быстрый старт (Docker Compose)
 
-## Модель расследований
-
-Основное подключение DeepSeek V4.1 Flash проходит через Timeweb Cloud AI Gateway. В «ИИ-сервисы → AI Gateway → Подключение» выберите модель и скопируйте значение `model` в `TIMEWEB_MODEL`. Во вкладке «API-ключи» выпустите ключ шлюза и сохраните на сервере в `TIMEWEB_AI_TOKEN`. После согласования бюджета укажите сумму в рублях в `PAYMENTOPS_AI_LIMIT_RUB` и включите `PAYMENTOPS_ALLOW_PAID_AI=1`. Приложение показывает рублёвую оценку отдельно от прежних долларовых запусков. Платёжный профиль FIXTURE подходит для первой проверки модели без ЮKassa. [Панель Timeweb](https://timeweb.cloud/my/cloud-ai/gateway) · [Серверные параметры и лимит](docs/providers.md)
-
-## Автономный запуск ядра без веб-интерфейса (Headless CLI)
-
-Агентное ядро и прикладные сценарии работают напрямую через CLI без FastAPI и браузера:
+На чистой машине с установленным Docker Engine и Docker Compose:
 
 ```sh
-.venv/bin/python -m backend.app.presentation.cli overview --profile studio
-.venv/bin/python -m backend.app.presentation.cli scan --profile studio
-.venv/bin/python -m backend.app.presentation.cli investigate --profile studio --case-id ob:BR-1042:full
-.venv/bin/python -m backend.app.presentation.cli approve --profile studio --case-id ob:BR-1042:full --revision 2 --amount-minor 690000
-.venv/bin/python -m backend.app.presentation.cli execute --profile studio --action-id <action_id>
-.venv/bin/python -m backend.app.presentation.cli settle --profile studio --action-id <action_id>
-.venv/bin/python -m backend.app.presentation.cli verify --profile studio --action-id <action_id>
+cp .env.example .env
+docker compose up -d --build --wait
 ```
 
-Ключ `--db /path/to/file.sqlite` позволяет запускать изолированные репетиции.
-
-## Воспроизводимые проверки
+Или через `Makefile`:
 
 ```sh
-.venv/bin/python -m pytest -q backend/tests
-npm --prefix frontend test
-npm --prefix frontend run build
-.venv/bin/python -m evaluations.open_regression --seed 42
-.venv/bin/python -m evaluations.blind --open --modes A --seeds 17 23 41 --output /tmp/paymentops-open-rules.json
-.venv/bin/python -m evaluations.score /tmp/paymentops-open-rules.json --open
-.venv/bin/python -m tests.browser_journey
+make up
+make status
 ```
 
-Набор `backend/tests` включает автоматические AST-тесты архитектурных границ (`test_architecture.py`), тесты домена и политики, единого агентного движка, headless Use Cases/CLI, SQLite-миграций и локального транспорта официального MCP SDK. Браузерная проверка (`tests.browser_journey`) требует установленного Playwright и поднимает собственный сервер на свободном порту с временной синтетической базой (по умолчанию Chrome; для Chromium укажите `--channel chromium`). Открытая колода K1–K10 проверяет классификацию, допустимые предложения и точность сумм. Для слепой оценки A/B/C вход и ключ ответов готовит независимый оценщик. [Протокол эксперимента](docs/evaluation.md)
+Откройте в браузере:
+- Операторское рабочее место: `http://localhost:8080/`
+- Readiness-проба (БД + Alembic): `http://localhost:8080/api/health/ready`
+- Liveness-проба: `http://localhost:8080/api/health/live`
 
-В репозитории локально проверены домен, политика, единый агентный движок, headless CLI, SQLite-хранилище, клиент официального MCP SDK на сервере в памяти, адаптеры LLM на mock transport и сборка/тесты UI. Проверка реального тестового магазина (`https://mcp.yookassa.ru`), фактического качества ответов платной LLM (Timeweb / DeepSeek / OpenAI) и измерение времени оператора требуют разрешённых серверных секретов и отдельных прогонов. Доказательная база для промышленной эксплуатации и конкурсный допуск оцениваются отдельно.
+Порты PostgreSQL и backend наружу не публикуются — весь трафик идёт через единый reverse proxy Caddy. Остановить стек без потери данных: `make down`.
 
-Последний локальный прогон и границы проверки зафиксированы в [протоколе приёмки](docs/acceptance.md). В разделе «Аналитика» доступны причины инцидентов и сценарная экономика с вводимыми предположениями. Карточка дела позволяет выгрузить обезличенные доказательства.
+## Режим разработки
 
-## Для разработки
+- **В Docker Compose (hot-reload backend + Vite HMR + PostgreSQL на `127.0.0.1:5432`)**:
+  ```sh
+  make dev
+  ```
+- **Локально в `.venv`**: подробная пошаговая инструкция приведена в [docs/development.md](docs/development.md).
 
-[Карта для агентов](AGENTS.md) · [Архитектура](docs/architecture.md) · [Контракты](docs/contracts.md) · [Безопасность](docs/security.md) · [Двусторонняя сверка](docs/reconciliation.md) · [Интерфейс](docs/interface.md)
+## Конфигурация
+
+Все переменные окружения описаны в [`.env.example`](.env.example) и читаются исключительно модулем [`backend/app/infrastructure/config.py`](backend/app/infrastructure/config.py).
+
+Основные группы настроек:
+- **PostgreSQL**: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `DATABASE_URL`.
+- **Приложение и Caddy**: `APP_ENV`, `APP_DOMAIN`, `APP_ALLOWED_HOSTS`, `CADDY_SITE_ADDRESS` (`:80` для локального HTTP или домен вроде `ops.example.com` для автоматического HTTPS Let's Encrypt), `CADDY_HTTP_PORT`, `CADDY_HTTPS_PORT`.
+- **ЮKassa MCP**: `PAYMENTOPS_SOURCE` (`FIXTURE` по умолчанию | `LIVE_TEST`), `PAYMENTOPS_TEST_READS`, `PAYMENTOPS_TEST_WRITES`, `YOOKASSA_MCP_TOKEN`, `PAYMENTOPS_TEST_SHOP_ID`, `PAYMENTOPS_TEST_HISTORY_START`, `PAYMENTOPS_DEDICATED_STORE_FULL_HISTORY`, `PAYMENTOPS_OPERATOR_PASSWORD`.
+- **LLM и бюджет (PostgreSQL `llm_budget_allocations`)**: `PAYMENTOPS_ALLOW_PAID_AI`, `PAYMENTOPS_AI_PROVIDER` (`timeweb` | `deepseek` | `openai`), `PAYMENTOPS_AI_ALLOCATION`, `PAYMENTOPS_AI_LIMIT_RUB` / `PAYMENTOPS_AI_LIMIT_MICROUSD`.
+
+## База данных и миграции
+
+В Docker Compose миграции и первичное наполнение профилей (`studio`, `workshop`) выполняются автоматически одноразовым сервисом `migrate` до запуска `backend`. Ручные команды:
+
+```sh
+make migrate                              # Применить Alembic upgrade head в Docker
+make seed                                 # Проверить/инициализировать стартовые профили
+make migration MSG="add_example_column"   # Создать новую ревизию Alembic локально
+```
+
+Схема таблиц, блокировки конкурентности, backup/restore и неразрушающий перенос данных из legacy SQLite (`scripts/migrate_sqlite_to_postgres.py`) описаны в [docs/database.md](docs/database.md).
+
+## Headless CLI (без FastAPI и браузера)
+
+Агентное ядро и все Use Cases доступны автономно через CLI:
+
+```sh
+# Внутри запущенного Docker Compose стека
+make cli ARGS="overview --profile studio"
+make cli ARGS="scan --profile studio"
+make cli ARGS="investigate --profile studio --case-id ob:BR-1042:full"
+
+# Локально в .venv (при заданном DATABASE_URL)
+python -m backend.app.presentation.cli migrate
+python -m backend.app.presentation.cli seed
+python -m backend.app.presentation.cli overview --profile studio
+python -m backend.app.presentation.cli approve --profile studio --case-id ob:BR-1042:full --revision 2 --amount-minor 690000 --currency RUB --principal cli-op
+```
+
+## Оценка расследований (K1–K10 и A/B/C)
+
+```sh
+python -m evaluations.open_regression --seed 42
+python -m evaluations.blind --open --modes A --seeds 17 23 41 --output /tmp/eval.json
+python -m evaluations.score /tmp/eval.json --open
+```
+
+Методика и протокол закрытой оценки описаны в [docs/evaluation.md](docs/evaluation.md).
+
+## Тестирование и контроль качества
+
+```sh
+make lint            # Ruff lint (backend/, scripts/, evaluations/)
+make test-unit       # Быстрые unit-, AST-, Agent- и pure-port Application-тесты без PostgreSQL
+make test-backend    # Полный backend-набор (136 тестов, включая PostgreSQL 17 и Alembic)
+make test-frontend   # 12 тестов frontend + проверка сборки TypeScript & Vite
+make test            # Полный прогон lint + backend + frontend + K1–K10
+```
+
+Автоматическая проверка на push/PR настроена в [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+## Документация
+
+- [docs/architecture.md](docs/architecture.md) — 5-слойная Clean Architecture, `AgentOrchestrator`, жизненный цикл действий и сетевая топология.
+- [docs/database.md](docs/database.md) — схема PostgreSQL 17, индексы, блокировки, Alembic, backup/restore и перенос из SQLite.
+- [docs/deployment.md](docs/deployment.md) — Docker Compose, Caddy HTTP/HTTPS, healthchecks, обновления и troubleshooting.
+- [docs/development.md](docs/development.md) — локальная и Docker-разработка, `Makefile`, пирамида тестов, правила расширения.
+- [docs/contracts.md](docs/contracts.md) — HTTP API, статусы, коды ошибок и проекции рабочего места.
+- [docs/reconciliation.md](docs/reconciliation.md) — правила двусторонней сверки и граф доказательств.
+- [docs/providers.md](docs/providers.md) — внешний клиент MCP ЮKassa и LLM-провайдеры (Timeweb / DeepSeek / OpenAI).
+- [docs/security.md](docs/security.md) — границы доверия, защита от гонок и допуск тестового магазина.
+- [docs/interface.md](docs/interface.md) — путеводитель по операторскому SPA-интерфейсу.
+- [docs/evaluation.md](docs/evaluation.md) — методика слепой оценки A/B/C.
+- [docs/acceptance.md](docs/acceptance.md) — протокол приёмки и фактический статус проверок.
+- [AGENTS.md](AGENTS.md) — операционное руководство для ИИ-агентов.

@@ -4,7 +4,16 @@
 
 ## Сборка и разработка
 
-Нужен Node.js 22.14+ и npm. В каталоге `frontend` выполните `npm ci`, `npm test` и `npm run build`. FastAPI раздаёт собранный `dist/` после запуска. Для разработки запустите сервер проекта на 127.0.0.1:8787 и `npm run dev` в `frontend`. Перейдите по адресу, который напечатает Vite.
+В Docker Compose (`make up`) интерфейс собирается в multi-stage образе `docker/frontend.Dockerfile` (`node:22.14-alpine` -> `caddy:2.9.1-alpine`) и доступен через единый reverse proxy Caddy на `http://localhost:8080`. Для разработки с hot-reload используйте `make dev` (`compose.dev.yaml`), либо локально при Node.js 22.14+:
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix frontend run dev
+```
+
+При локальном запуске без Docker Vite проксирует `/api` на `http://127.0.0.1:8787`, а FastAPI при наличии собранного `frontend/dist/index.html` может раздавать статику напрямую.
 
 ## Путь оператора
 
