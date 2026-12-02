@@ -39,7 +39,13 @@ def expire(db, profile):
         audit(db, profile, state, "Истёк срок согласия." if state == "expired" else
               "Исполнитель не подтвердил результат. Нужна проверка у провайдера.", row["id"])
 
-def policy(db, profile, case_id, revision, amount_minor, currency):
+def investigation_key(case, model_tag):
+    facts = [case["id"], case["kind"], case["revision"], case["currency"], case["due_minor"], case["paid_minor"],
+             [e for e in case["evidence"] if e["id"] != "coverage:snapshot"],
+             case["graph"]["edges"], model_tag]
+    return hashlib.sha256(encode(facts).encode()).hexdigest()
+
+def policy(db, profile, case_id, revision, amount_minor, currency, model_tag=None):
     ws = workspace_row(db, profile)
     source = json.loads(ws["source"])
     if source["profile"] != profile or not source.get("merchant_id"):
@@ -64,15 +70,23 @@ def policy(db, profile, case_id, revision, amount_minor, currency):
         conflict("Сумма или валюта вне лимита политики")
     if not case["evidence"]:
         conflict("Недостаточно доказательств")
+    if model_tag:
+        row = db.execute("""SELECT result FROM investigations WHERE profile=? AND case_id=? AND fingerprint=?
+            ORDER BY id DESC LIMIT 1""", (profile,case_id,investigation_key(case,model_tag))).fetchone()
+        if not row:
+            conflict("Нужно расследование модели по актуальным фактам")
+        result = json.loads(row["result"])
+        if result.get("failure") or result["investigation"]["proposed_action"] != "request_payment_approval":
+            conflict("Модель передала дело на ручную сверку")
     facts = [profile, source["merchant_id"], case_id, case["entity_id"], case["stage"],
-             revision, amount_minor, currency, ws["version"], coverage,
+             revision, amount_minor, currency, ws["version"], coverage, model_tag,
              [e for e in case["evidence"] if e["id"] != "coverage:snapshot"]]
     digest = hashlib.sha256(encode(facts).encode()).hexdigest()
     return ws, source, case, digest
 
-def approve(db, profile, case_id, body, principal):
+def approve(db, profile, case_id, body, principal, model_tag=None):
     expire(db, profile)
-    ws, source, case, digest = policy(db, profile, case_id, body.revision, body.amount_minor, body.currency)
+    ws, source, case, digest = policy(db, profile, case_id, body.revision, body.amount_minor, body.currency, model_tag)
     existing = db.execute("""SELECT * FROM actions WHERE profile=? AND entity_id=?
         AND status IN ('approved','executing','uncertain','pending')""", (profile, case["entity_id"])).fetchone()
     if existing:
@@ -81,13 +95,13 @@ def approve(db, profile, case_id, body, principal):
         conflict("У обязательства уже есть действие. Сначала проверьте его результат")
     action_id = "act_" + uuid4().hex
     db.execute("""INSERT INTO actions (id,profile,case_id,entity_id,stage,revision,amount_minor,
-        currency,merchant_id,policy_version,fingerprint,principal,created_at,expires,status)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved')""",
+        currency,merchant_id,policy_version,fingerprint,principal,created_at,expires,model_tag,status)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved')""",
         (action_id, profile, case_id, case["entity_id"], case["stage"], body.revision, body.amount_minor,
-         body.currency, source["merchant_id"], ws["version"], digest, principal, utcnow(), time.time()+APPROVAL_TTL))
+         body.currency, source["merchant_id"], ws["version"], digest, principal, utcnow(), time.time()+APPROVAL_TTL, model_tag))
     audit(db, profile, "approved", f"Оператор согласовал точную сумму по {case['entity_id']}.", action_id)
 
-def execute(path, ledger, profile, action_id, principal):
+def execute(path, ledger, profile, action_id, principal, model_tag=None):
     invalid = False
     with transaction(path, write=True) as db:
         expire(db, profile)
@@ -99,8 +113,8 @@ def execute(path, ledger, profile, action_id, principal):
         if action["status"] != "approved":
             conflict("Срок или статус согласия не допускает исполнения")
         try:
-            *_, digest = policy(db, profile, action["case_id"], action["revision"], action["amount_minor"], action["currency"])
-            invalid = digest != action["fingerprint"]
+            *_, digest = policy(db, profile, action["case_id"], action["revision"], action["amount_minor"], action["currency"], model_tag)
+            invalid = digest != action["fingerprint"] or action["model_tag"] != model_tag
         except HTTPException:
             invalid = True
         if invalid:

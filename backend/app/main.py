@@ -24,7 +24,7 @@ from .ledger import FixtureLedger
 from .live import TestShopLedger, TestStore
 from .sample_data import dataset
 from .storage import audit, encode, migrate, transaction, utcnow
-from .workflow import SESSION_TTL, action_row, approve, conflict, execute, expire, verify, workspace_row
+from .workflow import SESSION_TTL, action_row, approve, conflict, execute, expire, investigation_key, verify, workspace_row
 
 ROOT = Path(__file__).resolve().parents[2]
 COOKIE = "paymentops_operator"
@@ -34,18 +34,25 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
     path = str(db_path or os.getenv("PAYMENTOPS_DB", ROOT / "var" / ("test-shop.sqlite" if live else "paymentops.sqlite")))
     ledger = ledger_factory(path) if ledger_factory else (TestShopLedger(path,live) if live else FixtureLedger(path))
 
+    model_tag = f"{model.name}/{model.model}/investigator-v1" if model else None
+    analysis_lock = asyncio.Lock()
+
     def refresh(profile):
         if live:
             ledger.refresh(profile)
 
-    def scan(profile, *, automatic=False):
-        with transaction(path) as db:
+    def poll_actions(profile):
+        with transaction(path,write=True) as db:
             workspace_row(db, profile)
             pending = db.execute("""SELECT id FROM actions WHERE profile=?
-                AND status IN ('pending','executing','uncertain') ORDER BY created_at LIMIT 100""", (profile,)).fetchall()
-        refresh(profile)
+                AND status IN ('pending','executing','uncertain') ORDER BY last_polled,created_at LIMIT 10""", (profile,)).fetchall()
+            db.executemany("UPDATE actions SET last_polled=? WHERE id=?",[(time.time(),r["id"]) for r in pending])
         for row in pending:
             verify(path, ledger, profile, row["id"])
+
+    def scan(profile, *, automatic=False):
+        poll_actions(profile)
+        refresh(profile)
         with transaction(path, write=True) as db:
             expire(db, profile)
             result = reconcile(json.loads(workspace_row(db,profile)["source"]))
@@ -58,9 +65,12 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
             await asyncio.sleep(INTERVAL)
             try:
                 with transaction(path) as db:
-                    profiles = [r[0] for r in db.execute("SELECT profile FROM workspaces WHERE mode='monitor'")]
-                for profile in profiles:
-                    await asyncio.to_thread(scan, profile, automatic=True)
+                    modes = list(db.execute("SELECT profile,mode FROM workspaces"))
+                for row in modes:
+                    if row["mode"] == "monitor":
+                        await asyncio.to_thread(scan, row["profile"], automatic=True)
+                    else:
+                        await asyncio.to_thread(poll_actions, row["profile"])
             except Exception:
                 logging.getLogger(__name__).error("Scheduled scan incomplete")
 
@@ -181,7 +191,7 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
             raise HTTPException(403, "Подключение тестового магазина разрешает только чтения")
         try:
             with transaction(path,write=True) as db:
-                approve(db,profile,case_id,body,actor[0])
+                approve(db,profile,case_id,body,actor[0],model_tag)
         except HTTPException as exc:
             if exc.status_code == 409:
                 with transaction(path,write=True) as db:
@@ -200,7 +210,7 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
                 if os.getenv("PAYMENTOPS_TEST_WRITES") != "1":
                     raise HTTPException(403, "Исполнение в тестовом магазине отключено")
                 refresh(profile)
-        execute(path,ledger,profile,action_id,actor[0])
+        execute(path,ledger,profile,action_id,actor[0],model_tag)
         return snapshot(profile,actor)
 
     @app.post(base+"/actions/{action_id}/verify")
@@ -235,16 +245,21 @@ def create_app(db_path=None, *, ledger_factory=None, model=None, monitoring=True
     @app.post(base+"/cases/{case_id}/investigate")
     async def investigate_case(profile: str, case_id: str, body: Body, actor=Depends(session)):
         from .providers.intelligence import investigate
-        with transaction(path) as db:
-            src = json.loads(workspace_row(db,profile)["source"])
-            case = next((c for c in reconcile(src)["cases"] if c["id"] == case_id),None)
-        if case is None:
-            raise HTTPException(404,"Открытое дело не найдено")
-        result = await investigate(case, provider=model)
-        with transaction(path,write=True) as db:
-            db.execute("INSERT INTO investigations(profile,case_id,at,result) VALUES (?,?,?,?)",
-                       (profile,case_id,utcnow(),encode(result)))
-            audit(db,profile,"investigation","Завершено расследование по доказательствам дела.",case_id)
+        async with analysis_lock:
+            with transaction(path) as db:
+                src = json.loads(workspace_row(db,profile)["source"])
+                case = next((c for c in reconcile(src)["cases"] if c["id"] == case_id),None)
+                if case is None:
+                    raise HTTPException(404,"Открытое дело не найдено")
+                key = investigation_key(case,model_tag)
+                existing = db.execute("""SELECT result FROM investigations WHERE profile=? AND case_id=?
+                    AND fingerprint=? ORDER BY id DESC LIMIT 1""", (profile,case_id,key)).fetchone()
+            if not existing or json.loads(existing["result"]).get("failure"):
+                result = await investigate(case,provider=model)
+                with transaction(path,write=True) as db:
+                    db.execute("INSERT INTO investigations(profile,case_id,at,result,fingerprint) VALUES (?,?,?,?,?)",
+                               (profile,case_id,utcnow(),encode(result),key))
+                    audit(db,profile,"investigation","Завершено расследование по доказательствам дела.",case_id)
         return snapshot(profile,actor)
 
     static = ROOT / "frontend" / "dist"

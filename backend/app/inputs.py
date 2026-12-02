@@ -25,12 +25,13 @@ class ImportRow(Body):
     amount_minor: MinorAmount
     currency: Literal["RUB"]
     due_at: datetime
+    earliest_payment_at: datetime | None = None
     revision: Revision
 
-    @field_validator("due_at")
+    @field_validator("due_at","earliest_payment_at")
     @classmethod
     def timezone_required(cls, dt):
-        if dt.tzinfo is None:
+        if dt is not None and dt.tzinfo is None:
             raise ValueError("Нужен часовой пояс")
         return dt
 

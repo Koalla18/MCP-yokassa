@@ -54,7 +54,7 @@ def setup(tmp_path):
         assert data["policy"]["mode"] == "shadow"
         client.headers["X-CSRF-Token"] = data["csrf_token"]
         row = {"entity_id":"DEMO","stage":"full","title":"Тестовое основание","amount_minor":1000,
-               "revision":1,"currency":"RUB","due_at":"2026-01-02T00:00:00Z"}
+               "revision":1,"currency":"RUB","earliest_payment_at":"2026-01-01T01:00:00Z","due_at":"2026-01-02T00:00:00Z"}
         assert client.post(BASE+"/import",json={"rows":[row]}).status_code == 200
         assert client.post(BASE+"/policy",json={"mode":"assisted","limit_minor":5000}).status_code == 200
         yield client,gateway
@@ -101,3 +101,22 @@ def test_shop_and_fixture_databases_cannot_be_reused(tmp_path):
         pass
     with pytest.raises(RuntimeError),TestClient(app(path,GatewayDouble()),base_url="http://localhost"):
         pass
+
+@pytest.mark.parametrize("regression",["missing","pending"])
+def test_terminal_payment_survives_incomplete_provider_scan(setup,monkeypatch,regression):
+    client,gateway = setup
+    monkeypatch.setenv("PAYMENTOPS_TEST_WRITES","1")
+    a = authorize(client).json()["actions"][0]["id"]
+    client.post(BASE+"/actions/"+a+"/execute",json={}).raise_for_status()
+    gateway.records[0]["status"] = "succeeded"
+    client.post(BASE+"/actions/"+a+"/verify",json={}).raise_for_status()
+    if regression == "missing":
+        gateway.records.clear()
+    else:
+        gateway.records[0]["status"] = "pending"
+    assert client.post(BASE+"/scan",json={}).status_code == 409
+    state = client.get(BASE).json()
+    assert state["payments"][0]["status"] == "succeeded"
+    assert state["metrics"]["recovered_minor"] == 1000
+    assert not any(c["disposition"]=="collect" for c in state["cases"])
+    assert gateway.writes == 1

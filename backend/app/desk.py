@@ -1,3 +1,4 @@
+from datetime import datetime
 import hashlib
 import json
 from .domain import reconcile
@@ -33,6 +34,9 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
                and o.get("kind") in {"unpaid", "partial", "active_attempt"}
                and type(o.get("due_minor")) is int and type(o.get("paid_minor")) is int]
     collectible = [c for c in cases if c["disposition"] == "collect" and c["currency"] == "RUB"
+                   and ws["mode"] == "assisted" and not source.get("unassigned_funds")
+                   and (not live or ("create_payment" in source.get("tools",[]) and source.get("writes_enabled")))
+                   and not any(a["entity_id"] == c["entity_id"] and a["status"] in ("executing","uncertain","pending") for a in actions)
                    and 0 < c["balance_minor"] <= ws["limit_minor"]]
     blocked = db.execute("""SELECT count(DISTINCT subject) FROM activity
         WHERE profile=? AND kind='blocked'""", (profile,)).fetchone()[0]
@@ -65,6 +69,14 @@ def import_rows(db, profile, rows):
         record_id = hashlib.sha256(encode(key).encode()).hexdigest()[:32]
         current = entries.get(key)
         due = row.due_at.isoformat()
+        if source.get("mode") == "LIVE MCP":
+            start = datetime.fromisoformat(source["history_start"])
+            if (row.earliest_payment_at is None or row.earliest_payment_at < start or
+                    row.earliest_payment_at > row.due_at or row.earliest_payment_at > datetime.fromisoformat(utcnow())):
+                conflict("Подтвердите начало платёжной истории этапа в пределах полного окна магазина")
+            if current and current.get("earliest_payment_at") != row.earliest_payment_at.isoformat():
+                conflict("Начало истории этапа расходится с исходной записью")
+
         if current:
             rev = max(current["revisions"], key=lambda r:r["revision"])
             if (rev["revision"],rev["amount_minor"],current["currency"],current["title"],current["due_at"]) == (
@@ -81,8 +93,10 @@ def import_rows(db, profile, rows):
             entries[key] = current
             source["obligations"].append(current)
         current.update(title=row.title, due_at=due, currency=row.currency)
+        if row.earliest_payment_at:
+            current["earliest_payment_at"] = row.earliest_payment_at.isoformat()
         current["revisions"].append({"revision":row.revision, "amount_minor":row.amount_minor,
-            "effective_at":source["as_of"], "source":"approved_estimate","actor":"manager",
+            "effective_at":utcnow() if source.get("mode") == "LIVE MCP" else source["as_of"], "source":"approved_estimate","actor":"manager",
             "evidence_id":f"operator-{record_id}-{row.revision}"})
         changed += 1
     if changed:

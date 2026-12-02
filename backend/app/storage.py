@@ -80,7 +80,15 @@ def migrate(path, profiles, dataset):
         if version in (0, 1):
             db.execute("ALTER TABLE actions ADD COLUMN confirmation_url TEXT")
             db.execute("PRAGMA user_version=2")
-        elif version != 2:
+        if version in (0, 1, 2):
+            db.execute("ALTER TABLE actions ADD COLUMN last_polled REAL NOT NULL DEFAULT 0")
+            db.execute("ALTER TABLE investigations ADD COLUMN fingerprint TEXT")
+            db.execute("CREATE INDEX investigation_cache ON investigations(profile,case_id,fingerprint)")
+            db.execute("PRAGMA user_version=3")
+        if version in (0, 1, 2, 3):
+            db.execute("ALTER TABLE actions ADD COLUMN model_tag TEXT")
+            db.execute("PRAGMA user_version=4")
+        elif version != 4:
             raise RuntimeError("Unsupported database version")
         existing = db.execute("SELECT profile,source FROM workspaces").fetchall()
         for row in existing:

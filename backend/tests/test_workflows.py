@@ -155,3 +155,23 @@ def test_incorrect_provider_amount_cannot_recover(path):
         result = send(c,a,"execute").json()
         assert result["actions"][0]["status"] == "uncertain"
         assert result["metrics"]["recovered_minor"] == 0
+
+def test_model_clarification_blocks_approval_and_reuses_unchanged_investigation(path):
+    from backend.app.providers.model import Turn
+    class ConservativeModel:
+        name = "MOCK"
+        model = "scripted"
+        calls = 0
+        async def complete(self, messages, tools):
+            self.calls += 1
+            return Turn("propose_resolution",{"action":"request_clarification","incident_type":"unpaid",
+                "amount_minor":None,"missing":["manager_approval"],"evidence":[]},self.model)
+    model = ConservativeModel()
+    with TestClient(create_app(path,model=model,monitoring=False),base_url="http://localhost") as c:
+        c.headers["X-CSRF-Token"] = c.get(ROOT).json()["csrf_token"]
+        assert post(c,"cases/"+CASE+"/approve",APPROVAL).status_code == 409
+        for _ in range(2):
+            result = post(c,"cases/"+CASE+"/investigate").json()["investigations"][0]
+            assert result["investigation"]["proposed_action"] == "request_clarification"
+        assert model.calls == 1
+        assert post(c,"cases/"+CASE+"/approve",APPROVAL).status_code == 409
