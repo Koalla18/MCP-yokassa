@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { downloadEvidence } from "./analytics";
 import {
   ArrowRight,
   Check,
@@ -174,6 +175,9 @@ export function CaseDetail({
   return (
     <div className="stack">
       <div className="case-tags">
+        <button className="secondary-btn" onClick={() => downloadEvidence(data, record)}>
+          Экспорт доказательств
+        </button>
         <Decision item={record} />
         <Priority item={record} />
         <code>

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Blocks,
   BookMarked,
+  BarChart3,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
@@ -24,6 +25,7 @@ import { readWorkspace, mutate } from "./api";
 import { Approvals, Integrations, Obligations, PolicyPanel } from "./controls";
 import { CaseDetail, ObligationDetail, type Command } from "./detail";
 import { environmentLabel, type Case, type Filter, type Workspace } from "./model";
+import { Analytics } from "./analytics-view";
 import { Overview } from "./overview";
 import { Payments } from "./payments";
 import { ActivityList } from "./presentation";
@@ -60,6 +62,12 @@ const sections = [
     name: "Журнал агента",
     icon: Activity,
     desc: "Хронология действий в выбранном профиле",
+  },
+  {
+    key: "analytics",
+    name: "Аналитика",
+    icon: BarChart3,
+    desc: "Фактические результаты сверки и сценарии экономики",
   },
   {
     key: "policy",
@@ -227,7 +235,7 @@ export function App() {
         <nav aria-label="Основная навигация">
           {sections.map((s, i) => (
             <div key={s.key}>
-              {(i === 0 || i === 6) && (
+              {(i === 0 || s.key === "policy") && (
                 <p className="nav-group">{i === 0 ? "РАБОЧЕЕ МЕСТО" : "УПРАВЛЕНИЕ"}</p>
               )}
               <button
@@ -386,6 +394,7 @@ export function App() {
                   />
                 </section>
               )}
+              {route.view === "analytics" && <Analytics data={data} />}
               {route.view === "payments" && (
                 <Payments data={data} select={(o) => navigate("obligations", o.id)} />
               )}
