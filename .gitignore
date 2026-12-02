@@ -1,0 +1,16 @@
+.serena/
+.venv/
+.env*
+!.env.example
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+.DS_Store
+var/
+test-results/
+playwright-report/
