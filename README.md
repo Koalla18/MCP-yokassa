@@ -16,7 +16,7 @@
 
 | Компонент | Статус | Подтверждение |
 | --- | --- | --- |
-| Локальный режим `FIXTURE` + правила `RULES` | Готов и проверен | 136 backend-тестов, 12 frontend-тестов, K1–K10 (10/10) |
+| Локальный режим `FIXTURE` + правила `RULES` | Готов и проверен | 138 backend-тестов, 12 frontend-тестов, K1–K10 (10/10) |
 | PostgreSQL 17 + SQLAlchemy 2.x + Psycopg 3 + Alembic | Готов и проверен | Реальный `postgres:17.5-alpine`, advisory-lock миграции, конкурентные гонки |
 | Docker Compose + Caddy 2.9 reverse proxy | Готов и проверен | Полный E2E через `http://localhost:8080`, сохранение после рестарта, CLI |
 | Официальный MCP ЮKassa (`LIVE_TEST`) | Клиент и защита готовы; **живой магазин не проверялся** | Проверен на in-memory MCP SDK сервере и моках; нужен токен и `shopId` владельца |
@@ -158,7 +158,7 @@ python -m evaluations.score /tmp/eval.json --open
 ```sh
 make lint            # Ruff lint (backend/, scripts/, evaluations/)
 make test-unit       # Быстрые unit-, AST-, Agent- и pure-port Application-тесты без PostgreSQL
-make test-backend    # Полный backend-набор (136 тестов, включая PostgreSQL 17 и Alembic)
+make test-backend    # Полный backend-набор (138 тестов, включая PostgreSQL 17 и Alembic)
 make test-frontend   # 12 тестов frontend + проверка сборки TypeScript & Vite
 make test            # Полный прогон lint + backend + frontend + K1–K10
 ```

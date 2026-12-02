@@ -275,3 +275,28 @@ def test_health_liveness_and_readiness_endpoints(pg_database_url):
         legacy = c.get("/api/health")
         assert legacy.status_code == 200
         assert legacy.json()["alembic_revision"] == "0001_initial_pg"
+
+
+def test_https_cookie_secure_flag_origin_downgrade_and_trusted_host(pg_database_url):
+    app = create_app(pg_database_url, monitoring=False)
+    with TestClient(app, base_url="https://localhost") as c:
+        res = c.get(ROOT)
+        assert res.status_code == 200
+        cookie_hdr = res.headers.get("set-cookie", "").lower()
+        assert "secure" in cookie_hdr
+        assert "httponly" in cookie_hdr
+        assert "samesite=strict" in cookie_hdr
+        csrf = res.json()["csrf_token"]
+
+        # Matching HTTPS Origin succeeds
+        ok = c.post(ROOT + "/scan", json={}, headers={"X-CSRF-Token": csrf, "Origin": "https://localhost"})
+        assert ok.status_code == 200
+
+        # Downgraded HTTP Origin is rejected (403)
+        downgrade = c.post(ROOT + "/scan", json={}, headers={"X-CSRF-Token": csrf, "Origin": "http://localhost"})
+        assert downgrade.status_code == 403
+
+        # Untrusted Host header is rejected by TrustedHostMiddleware (400)
+        bad_host = c.get(ROOT, headers={"Host": "untrusted.example"})
+        assert bad_host.status_code == 400
+

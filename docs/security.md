@@ -7,7 +7,7 @@
 - **Единая точка входа**: в [`compose.yaml`](../compose.yaml) наружу публикуется только reverse proxy `caddy`. Сервисы `postgres`, `backend` и `frontend` не публикуют порты на хосте.
 - **Изоляция БД**: `postgres` находится исключительно в Docker-сети `backend_net` с `internal: true` (нет прямого сетевого пути от `caddy`, `frontend` или внешнего интернета к PostgreSQL).
 - **Non-root контейнеры**: `backend` (`paymentops`, UID `10001`) и `frontend` (`appuser`, UID `10001`) работают без прав root.
-- **TrustedHost и заголовки**: `TrustedHostMiddleware` ограничивает допустимые заголовки `Host` списком `APP_ALLOWED_HOSTS` и `APP_DOMAIN` (wildcard `*` отвергается). Caddy добавляет `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` и скрывает заголовок `Server`; FastAPI дополнительно выставляет строгую `Content-Security-Policy` и `Cache-Control: no-store` для `/api/*`.
+- **TrustedHost и заголовки**: `TrustedHostMiddleware` ограничивает допустимые заголовки `Host` списком `APP_ALLOWED_HOSTS` и `APP_DOMAIN` (wildcard `*` отвергается). Edge Caddy добавляет `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` и скрывает заголовок `Server`; строгий `Content-Security-Policy` выставляется как на HTML-страницах SPA (`docker/frontend/Caddyfile`), так и на `/api/*` (`FastAPI`, вместе с `Cache-Control: no-store`).
 - **Healthcheck-исключение**: при включённом BasicAuth (`LIVE_TEST`) без аутентификации доступны **только** пробы `/api/health/live` и `/api/health/ready` (не раскрывающие секреты, данные профилей или PII).
 
 ## Секреты и конфигурация

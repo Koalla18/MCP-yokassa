@@ -6,6 +6,10 @@
 :8080 {
 	encode zstd gzip
 
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
+	}
+
 	handle /healthz {
 		respond "ok" 200
 	}

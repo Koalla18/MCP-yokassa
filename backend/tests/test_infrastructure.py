@@ -482,3 +482,89 @@ def test_app_settings_and_frozen_clock():
     assert clock.utc_iso() == "2026-12-02T12:00:00.000000+00:00"
     clock.advance(seconds=60)
     assert clock.utc_iso() == "2026-12-02T12:01:00.000000+00:00"
+
+
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_multi_instance_concurrency_and_seed_idempotency(pg_database_url, pg_engine):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from backend.app.application.dto import ApproveActionCommand, ExecuteActionCommand, UpdatePolicyCommand
+    from backend.app.bootstrap.container import AppContainer
+    from backend.app.domain.errors import ConflictError
+
+    def make_instance() -> AppContainer:
+        c = AppContainer(AppSettings.from_env(database_url=pg_database_url, monitoring_enabled=False, auto_migrate=False))
+        c.startup()
+        return c
+
+    instances = [make_instance() for _ in range(4)]
+    try:
+        # Customize policy first and confirm re-running seed_workspaces preserves it
+        instances[0].update_policy.execute(UpdatePolicyCommand(profile="studio", mode="assisted", limit_minor=1_234_500))
+        seed_workspaces(pg_engine, {"studio": "Студия", "workshop": "Мастерская"}, dataset)
+        with instances[0].uow_factory.begin(write=False) as uow:
+            assert uow.workspaces.get("studio").policy.limit_minor == 1_234_500
+
+        # Concurrent APPROVE across 4 independent engines/pools -> exactly 1 succeeds
+        barrier_a = threading.Barrier(4)
+
+        def _race_approve(idx: int):
+            barrier_a.wait()
+            try:
+                aid = asyncio.run(
+                    instances[idx].approve_action.execute(
+                        ApproveActionCommand(
+                            profile="studio",
+                            case_id="ob:BR-1042:full",
+                            revision=2,
+                            amount_minor=690_000,
+                            currency="RUB",
+                            principal=f"multi-op-{idx}",
+                        )
+                    )
+                )
+                return ("ok", aid, idx)
+            except ConflictError:
+                return ("conflict", None, idx)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            res_a = list(pool.map(_race_approve, range(4)))
+        oks = [r for r in res_a if r[0] == "ok"]
+        assert len(oks) == 1
+        action_id, winner_idx = oks[0][1], oks[0][2]
+
+        # Concurrent EXECUTE across 4 independent engines/pools -> exactly 1 create_payment dispatch
+        dispatch_lock = threading.Lock()
+        dispatches = [0]
+        for inst in instances:
+            orig = inst.gateway.create_payment
+
+            async def _counted(action, _orig=orig):
+                with dispatch_lock:
+                    dispatches[0] += 1
+                return await _orig(action)
+
+            inst.gateway.create_payment = _counted
+
+        barrier_e = threading.Barrier(4)
+
+        def _race_exec(idx: int):
+            barrier_e.wait()
+            asyncio.run(
+                instances[idx].execute_action.execute(
+                    ExecuteActionCommand(profile="studio", action_id=action_id, principal=f"multi-op-{winner_idx}")
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(_race_exec, range(4)))
+
+        assert dispatches[0] == 1
+        with pg_engine.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM fixture_payments WHERE profile = 'studio'")).scalar() == 1
+    finally:
+        for inst in instances:
+            inst.shutdown()
+
