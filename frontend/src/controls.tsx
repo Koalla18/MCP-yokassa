@@ -3,7 +3,15 @@ import { useState } from "react";
 import { Radio, Search, ShieldCheck } from "lucide-react";
 import { ActionRow, type Command } from "./detail";
 import { Badge, Empty, Modal, label } from "./presentation";
-import { modes, money, parsedMinor, type Case, type Workspace, type Obligation } from "./model";
+import {
+  modes,
+  money,
+  obligationBalanceLabel,
+  parsedMinor,
+  type Case,
+  type Workspace,
+  type Obligation,
+} from "./model";
 
 export function Obligations({
   data,
@@ -46,7 +54,7 @@ export function Obligations({
                 <th>Этап</th>
                 <th className="num">Согласовано</th>
                 <th className="num">Оплачено</th>
-                <th className="num">Остаток</th>
+                <th className="num">Остаток / переплата</th>
               </tr>
             </thead>
             <tbody>
@@ -63,7 +71,7 @@ export function Obligations({
                   <td>{label(o.stage)}</td>
                   <td className="num">{money(o.due_minor, o.currency)}</td>
                   <td className="num">{money(o.paid_minor, o.currency)}</td>
-                  <td className="num">{money(o.due_minor - o.paid_minor, o.currency)}</td>
+                  <td className="num">{obligationBalanceLabel(o)}</td>
                 </tr>
               ))}
             </tbody>

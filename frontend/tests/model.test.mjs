@@ -6,6 +6,7 @@ import {
   actionCapabilities,
   graphEvidence,
   money,
+  obligationBalanceLabel,
 } from "../src/model.ts";
 test("filters, searches and sorts case copies without modifying server data", () => {
   const records = [
@@ -52,6 +53,30 @@ test("buyer simulation requires pending fixture and uncertain action can only be
     verify: true,
     settle: false,
   });
+  const serverCaps = { execute: false, reject: false, verify: false, settle: false };
+  assert.deepEqual(
+    actionCapabilities({ status: "pending", capabilities: serverCaps }, "FIXTURE"),
+    serverCaps,
+  );
+});
+test("overpaid obligations render positive overpayment instead of negative balance", () => {
+  const overpaidText = obligationBalanceLabel({
+    due_minor: 510000,
+    paid_minor: 1020000,
+    balance_minor: 0,
+    overpaid_minor: 510000,
+    currency: "RUB",
+  });
+  assert.match(overpaidText, /^Переплата /);
+  assert.doesNotMatch(overpaidText, /-/);
+  const dueText = obligationBalanceLabel({
+    due_minor: 690000,
+    paid_minor: 200000,
+    balance_minor: 490000,
+    overpaid_minor: 0,
+    currency: "RUB",
+  });
+  assert.match(dueText, /4\s*900/);
 });
 test("graph does not attach evidence from different stages of the same entity", () => {
   const c = (stage) => ({

@@ -33,6 +33,17 @@ export interface Obligation {
   revision: number;
   evidence?: Evidence[];
 }
+export interface CaseCapabilities {
+  can_approve: boolean;
+  can_investigate: boolean;
+  reason: string | null;
+}
+export interface ActionCapabilities {
+  execute: boolean;
+  reject: boolean;
+  verify: boolean;
+  settle: boolean;
+}
 export interface Case extends Obligation {
   kind: string;
   disposition: Disposition;
@@ -40,6 +51,7 @@ export interface Case extends Obligation {
   explanation: string;
   balance_minor: number;
   evidence: Evidence[];
+  capabilities?: CaseCapabilities;
 }
 export interface Action {
   id: string;
@@ -49,6 +61,7 @@ export interface Action {
   status: string;
   provider_id?: string | null;
   confirmation_url?: string;
+  capabilities?: ActionCapabilities;
 }
 export function confirmationURL(action: Action, source: string) {
   if (source !== "LIVE MCP" || action.status !== "pending" || !action.confirmation_url) return null;
@@ -77,6 +90,51 @@ export interface Activity {
   kind: string;
   message: string;
 }
+export interface InvestigationSummary {
+  incident_type: string;
+  obligation_id: string | null;
+  obligation_revision: number;
+  candidate_payment_ids: string[];
+  confirmed_payment_ids: string[];
+  evidence_ids: string[];
+  conflicting_evidence_ids: string[];
+  missing_information: string[];
+  current_obligation_amount_minor: number | null;
+  confirmed_allocated_amount_minor: number;
+  outstanding_amount_minor: number | null;
+  currency: string;
+  proposed_action: string;
+  risk_flags: string[];
+  confidence_label: string;
+  requires_human_review: boolean;
+  concise_explanation: string;
+}
+export interface InvestigationTraceStep {
+  step?: number;
+  tool: string;
+  origin: string;
+  effect?: string;
+  count?: number;
+}
+export interface InvestigationUsage {
+  calls: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  estimated_microusd: number | null;
+  estimated_microrub: number | null;
+  model: string | null;
+  billing_currency: string | null;
+  duration_ms: number;
+}
+export interface InvestigationRecord {
+  case_id: string;
+  mode: string;
+  investigation: InvestigationSummary;
+  trace: InvestigationTraceStep[];
+  usage: InvestigationUsage;
+  failure?: string | null;
+  at: string;
+}
 export interface Workspace {
   profiles: { id: string; name: string }[];
   profile: string;
@@ -103,14 +161,7 @@ export interface Workspace {
   };
   policy: Policy;
   integrations: { name: string; status: string; detail: string }[];
-  investigations?: {
-    case_id: string;
-    mode: string;
-    investigation: unknown;
-    trace: unknown;
-    usage: unknown;
-    at: string;
-  }[];
+  investigations?: InvestigationRecord[];
 }
 export const dispositions: Record<Disposition, string> = {
   collect: "К согласованию",
@@ -192,13 +243,20 @@ export function parsedMinor(value: string): number | null {
   const amount = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
   return Number.isSafeInteger(amount) ? amount : null;
 }
-export function actionCapabilities(action: Action, mode: string) {
+export function actionCapabilities(action: Action, mode: string): ActionCapabilities {
+  if (action.capabilities) return action.capabilities;
   return {
     execute: action.status === "approved",
     reject: action.status === "approved",
     verify: ["executing", "pending", "uncertain"].includes(action.status),
     settle: mode === "FIXTURE" && action.status === "pending",
   };
+}
+export function obligationBalanceLabel(o: Obligation): string {
+  const overpaid = o.overpaid_minor ?? Math.max(0, o.paid_minor - o.due_minor);
+  if (overpaid > 0) return `Переплата ${money(overpaid, o.currency)}`;
+  const outstanding = o.balance_minor ?? Math.max(0, o.due_minor - o.paid_minor);
+  return money(outstanding, o.currency);
 }
 export function graphEvidence(record: Case | Obligation, cases: Case[]): Evidence[] {
   if (record.evidence?.length) return record.evidence;

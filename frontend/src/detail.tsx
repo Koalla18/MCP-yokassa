@@ -162,7 +162,7 @@ export function CaseDetail({
     .filter((i) => i.case_id === record.id)
     .sort((a, b) => b.at.localeCompare(a.at));
   const evidence = graphEvidence(record, data.cases);
-  const actionable =
+  const fallbackActionable =
     record.disposition === "collect" &&
     record.balance_minor > 0 &&
     data.policy.mode === "assisted" &&
@@ -171,6 +171,8 @@ export function CaseDetail({
     !actions.some((a) =>
       ["approved", "executing", "pending", "uncertain", "succeeded"].includes(a.status),
     );
+  const actionable = record.capabilities ? record.capabilities.can_approve : fallbackActionable;
+  const blockedReason = record.capabilities?.reason;
   const path = "cases/" + encodeURIComponent(record.id) + "/";
   return (
     <div className="stack">
@@ -223,9 +225,11 @@ export function CaseDetail({
                 <span>
                   {actionable
                     ? "Политика допускает согласование точной суммы."
-                    : record.disposition === "clear"
-                      ? "Обязательство сверено."
-                      : "Выставление доступно только при положительном решении сервера и действующей политике."}
+                    : blockedReason
+                      ? blockedReason
+                      : record.disposition === "clear"
+                        ? "Обязательство сверено."
+                        : "Выставление доступно только при положительном решении сервера и действующей политике."}
                 </span>
               </div>
               {actionable && (
@@ -346,11 +350,17 @@ export function ObligationDetail({
     (c) => c.entity_id === record.entity_id && c.stage === record.stage,
   );
   const siblings = data.obligations.filter((o) => o.entity_id === record.entity_id);
+  const overpaid = record.overpaid_minor ?? Math.max(0, record.paid_minor - record.due_minor);
+  const outstanding = record.balance_minor ?? Math.max(0, record.due_minor - record.paid_minor);
   return (
     <div className="stack">
       <Ledger
-        labels={["Согласовано", "Подтверждённо оплачено", "Остаток обязательства"]}
-        values={[record.due_minor, record.paid_minor, record.due_minor - record.paid_minor].map(
+        labels={[
+          "Согласовано",
+          "Подтверждённо оплачено",
+          overpaid > 0 ? "Возможная переплата" : "Остаток обязательства",
+        ]}
+        values={[record.due_minor, record.paid_minor, overpaid > 0 ? overpaid : outstanding].map(
           (v) => money(v, record.currency),
         )}
       />
