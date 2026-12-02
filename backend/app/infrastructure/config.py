@@ -1,0 +1,204 @@
+"""Centralized, eagerly validated server configuration. Only module reading os.environ."""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+import os
+from pathlib import Path
+import re
+
+from ..application.ports import ModelError
+
+ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_PROFILES = {"studio": "Студия бронирования", "workshop": "Сервисная мастерская"}
+DEFAULT_MONITOR_INTERVAL = 60
+DEFAULT_BODY_LIMIT_BYTES = 256_000
+
+
+@dataclass(frozen=True)
+class TestShopSettings:
+    __test__ = False
+    profile: str
+    shop_id: str
+    history_start: str
+    operator_password: str = field(repr=False)
+    mcp_token: str = field(default="", repr=False)
+    reads_enabled: bool = True
+    writes_enabled: bool = False
+
+    def seed(self, profile: str, as_of: str) -> dict:
+        return {
+            "profile": profile,
+            "merchant_id": self.shop_id,
+            "as_of": as_of,
+            "mode": "LIVE MCP",
+            "coverage": {
+                "business_complete": True,
+                "payments_complete": False,
+                "refunds_complete": False,
+            },
+            "obligations": [],
+            "payments": [],
+            "refunds": [],
+            "tools": [],
+            "history_start": self.history_start,
+        }
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "TestShopSettings | None":
+        source = os.environ if env is None else env
+        if source.get("PAYMENTOPS_SOURCE") != "LIVE_TEST":
+            return None
+        try:
+            profile = source["PAYMENTOPS_PROFILE"]
+            shop_id = source["PAYMENTOPS_TEST_SHOP_ID"]
+            start = source["PAYMENTOPS_TEST_HISTORY_START"]
+            password = source["PAYMENTOPS_OPERATOR_PASSWORD"]
+        except KeyError as exc:
+            raise ValueError(f"Missing required LIVE_TEST setting: {exc.args[0]}") from None
+        since = datetime.fromisoformat(start)
+        if (
+            profile not in {"studio", "workshop"}
+            or len(password) < 16
+            or not shop_id.isdigit()
+            or since.utcoffset() is None
+            or since >= datetime.now(UTC)
+            or source.get("PAYMENTOPS_TEST_READS") != "1"
+            or source.get("PAYMENTOPS_DEDICATED_STORE_FULL_HISTORY") != "1"
+        ):
+            raise ValueError("Invalid dedicated test shop, history bounds or operator settings")
+        return cls(
+            profile=profile,
+            shop_id=shop_id,
+            history_start=start,
+            operator_password=password,
+            mcp_token=source.get("YOOKASSA_MCP_TOKEN", ""),
+            reads_enabled=source.get("PAYMENTOPS_TEST_READS") == "1",
+            writes_enabled=source.get("PAYMENTOPS_TEST_WRITES") == "1",
+        )
+
+
+@dataclass(frozen=True)
+class ModelSettings:
+    provider: str
+    model: str
+    api_key: str = field(repr=False)
+    ledger_path: str = "var/model-budget.sqlite"
+    allocation: str = "pilot"
+    budget_limit_micro: int = 0
+    billing_currency: str = "USD"
+    input_rate: str = "0.30"
+    output_rate: str = "1.20"
+    context_limit: int = 1_048_576
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "ModelSettings | None":
+        source = os.environ if env is None else env
+        if source.get("PAYMENTOPS_ALLOW_PAID_AI") != "1":
+            return None
+        try:
+            selected = source["PAYMENTOPS_AI_PROVIDER"]
+            path = source["PAYMENTOPS_AI_LEDGER"]
+            allocation = source["PAYMENTOPS_AI_ALLOCATION"]
+            if selected == "timeweb":
+                rubles = source["PAYMENTOPS_AI_LIMIT_RUB"]
+                if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", rubles):
+                    raise ModelError("invalid_budget")
+                return cls(
+                    provider="timeweb",
+                    model=source["TIMEWEB_MODEL"],
+                    api_key=source["TIMEWEB_AI_TOKEN"],
+                    ledger_path=path,
+                    allocation=allocation,
+                    budget_limit_micro=int(Decimal(rubles) * 1_000_000),
+                    billing_currency="RUB",
+                    input_rate=source.get("PAYMENTOPS_AI_INPUT_RUB_PER_MTOK", "40.50"),
+                    output_rate=source.get("PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK", "162"),
+                    context_limit=1_048_576,
+                )
+            limit_micro = int(source["PAYMENTOPS_AI_LIMIT_MICROUSD"])
+            if selected == "deepseek":
+                return cls(
+                    provider="deepseek",
+                    model="deepseek-flash",
+                    api_key=source["DEEPSEEK_API_KEY"],
+                    ledger_path=path,
+                    allocation=allocation,
+                    budget_limit_micro=limit_micro,
+                    billing_currency="USD",
+                    input_rate="0.30",
+                    output_rate="1.20",
+                    context_limit=1_048_576,
+                )
+            if selected != "openai":
+                raise ModelError("provider_unavailable")
+            return cls(
+                provider="openai",
+                model=source["PAYMENTOPS_MODEL"],
+                api_key=source["OPENAI_API_KEY"],
+                ledger_path=path,
+                allocation=allocation,
+                budget_limit_micro=limit_micro,
+                billing_currency="USD",
+                input_rate=source["PAYMENTOPS_AI_INPUT_USD_PER_MTOK"],
+                output_rate=source["PAYMENTOPS_AI_OUTPUT_USD_PER_MTOK"],
+                context_limit=int(source["PAYMENTOPS_MODEL_CONTEXT_LIMIT"]),
+            )
+        except ModelError:
+            raise
+        except (KeyError, ArithmeticError, ValueError):
+            raise ModelError("invalid_provider_config") from None
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    db_path: str
+    test_shop: TestShopSettings | None = None
+    model: ModelSettings | None = None
+    monitoring_enabled: bool = True
+    monitor_interval_seconds: int = DEFAULT_MONITOR_INTERVAL
+    max_body_bytes: int = DEFAULT_BODY_LIMIT_BYTES
+    static_dir: Path = ROOT / "frontend" / "dist"
+
+    @property
+    def profiles(self) -> dict[str, str]:
+        if self.test_shop is not None:
+            return {self.test_shop.profile: DEFAULT_PROFILES[self.test_shop.profile]}
+        return dict(DEFAULT_PROFILES)
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        db_path: str | Path | None = None,
+        test_shop: TestShopSettings | None = None,
+        monitoring_enabled: bool = True,
+        env: dict[str, str] | None = None,
+    ) -> "AppSettings":
+        source = os.environ if env is None else env
+        resolved_shop = test_shop if test_shop is not None else TestShopSettings.from_env(source)
+        default_name = "test-shop.sqlite" if resolved_shop else "paymentops.sqlite"
+        resolved_db = str(db_path or source.get("PAYMENTOPS_DB") or (ROOT / "var" / default_name))
+        resolved_model = ModelSettings.from_env(source)
+        return cls(
+            db_path=resolved_db,
+            test_shop=resolved_shop,
+            model=resolved_model,
+            monitoring_enabled=monitoring_enabled,
+        )
+
+
+def read_mcp_env_authorization(shop_id: str, env: dict[str, str] | None = None) -> tuple[str, bool]:
+    """Read test-shop MCP token and write permission from environment for CLI/default session."""
+    source = os.environ if env is None else env
+    if source.get("PAYMENTOPS_TEST_SHOP_ID") != shop_id or source.get("PAYMENTOPS_TEST_READS") != "1":
+        raise PermissionError("test_shop_not_authorized")
+    token = source.get("YOOKASSA_MCP_TOKEN", "")
+    if not token:
+        raise PermissionError("token_missing")
+    return token, source.get("PAYMENTOPS_TEST_WRITES") == "1"
+
+
+def live_writes_flag_enabled(env: dict[str, str] | None = None) -> bool:
+    source = os.environ if env is None else env
+    return source.get("PAYMENTOPS_TEST_WRITES") == "1"

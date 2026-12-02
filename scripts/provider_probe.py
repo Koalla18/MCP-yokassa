@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import json
 from pathlib import Path
 
-from backend.app.providers.mcp_gateway import GatewayError, yookassa_session
+from backend.app.infrastructure.yookassa.mcp_client import GatewayError, yookassa_session
 
 
 async def probe(shop, start, end):
