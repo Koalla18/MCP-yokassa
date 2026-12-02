@@ -57,6 +57,7 @@ def desk(db, profile, csrf, *, ai_enabled=False, profiles=None):
                     "recoverable_minor":sum(c["balance_minor"] for c in collectible),
                     "recovered_minor":sum(a["amount_minor"] for a in verified), "recovered_count":len(verified),
                     "prevented_count":blocked, "model_cost":(metering["estimate"]/1_000_000 if metering["runs"] and metering["runs"]==metering["measured"] else None),
+                    "model_cost_microusd":metering["estimate"] if metering["runs"] == metering["measured"] else None,
                     "model_cost_unit":"USD (верхняя оценка)", "model_runs":metering["runs"]},
         "policy":{"mode":ws["mode"],"limit_minor":ws["limit_minor"],"currency":"RUB",
                   "version":ws["version"],"monitor_interval_seconds":INTERVAL},

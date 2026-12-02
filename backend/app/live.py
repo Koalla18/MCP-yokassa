@@ -77,6 +77,12 @@ class TestShopLedger:
                     if (not new or prior["currency"] != new["currency"] or prior["amount_minor"] != new["amount_minor"]
                             or (prior["status"] in ("succeeded","canceled") and new["status"] != prior["status"])):
                         stable = False
+                refund_index = {r["id"]:r for r in refunds}
+                for prior in src["refunds"]:
+                    new = refund_index.get(prior["id"])
+                    if (not new or any(prior[k] != new[k] for k in ("currency","amount_minor","payment_id"))
+                            or (prior["status"] in ("succeeded","canceled") and new["status"] != prior["status"])):
+                        stable = False
                 for a in actions.values():
                     if a["provider_id"] and a["status"] in ("pending","canceled","succeeded"):
                         p = listed.get(a["provider_id"])

@@ -16,13 +16,14 @@ class GatewayDouble:
         self.records = []
         self.writes = 0
         self.reads = 0
+        self.returns = []
         self.fail = False
     async def payments(self,start,end):
         if self.fail:
             raise TimeoutError()
         return list(self.records)
     async def refunds(self,start,end):
-        return []
+        return list(self.returns)
     async def payment(self,id):
         self.reads += 1
         return next(r for r in self.records if r["id"] == id)
@@ -120,3 +121,12 @@ def test_terminal_payment_survives_incomplete_provider_scan(setup,monkeypatch,re
     assert state["metrics"]["recovered_minor"] == 1000
     assert not any(c["disposition"]=="collect" for c in state["cases"])
     assert gateway.writes == 1
+
+def test_refund_cannot_disappear_from_the_coverage_window(setup):
+    client,gateway = setup
+    gateway.records.append({"id":"external","amount_minor":2000,"currency":"RUB","status":"succeeded"})
+    gateway.returns.append({"id":"refund1","payment_id":"external","amount_minor":1200,"currency":"RUB","status":"succeeded"})
+    client.post(BASE+"/scan",json={}).raise_for_status()
+    gateway.returns.clear()
+    assert client.post(BASE+"/scan",json={}).status_code == 409
+    assert client.get(BASE).json()["metrics"]["recoverable_minor"] == 0
