@@ -1,6 +1,13 @@
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 python_files = ["test_*.py"]
+markers = [
+    "unit: pure domain, policy, and agent unit tests without external services",
+    "application: application use cases and orchestration tests",
+    "infrastructure: PostgreSQL persistence, MCP, and LLM adapter tests",
+    "integration: end-to-end API, concurrency, and recovery tests against real PostgreSQL",
+    "postgres: tests requiring a running PostgreSQL instance (TEST_DATABASE_URL)",
+]
 
 [tool.ruff]
 line-length = 120

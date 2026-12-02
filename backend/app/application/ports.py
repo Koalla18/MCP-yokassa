@@ -122,7 +122,7 @@ class UnitOfWork(Protocol):
     investigations: InvestigationRepository
     sessions: SessionRepository
 
-    def database_version(self) -> int: ...
+    def database_version(self) -> str: ...
 
 
 class UnitOfWorkFactory(Protocol):

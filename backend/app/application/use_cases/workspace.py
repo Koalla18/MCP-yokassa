@@ -4,7 +4,7 @@ from datetime import datetime
 import hashlib
 
 from ...domain.errors import ConflictError, PermissionDeniedError
-from ...domain.models import OPEN_ACTION_STATES, RecoveryAction
+from ...domain.models import RecoveryAction
 from ...domain.policy import (
     CLAIM_TIMEOUT_SECONDS,
     canonical_encode,

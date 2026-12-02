@@ -6,6 +6,7 @@ from decimal import Decimal
 import os
 from pathlib import Path
 import re
+from urllib.parse import quote_plus
 
 from ..application.ports import ModelError
 
@@ -13,6 +14,54 @@ ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PROFILES = {"studio": "Студия бронирования", "workshop": "Сервисная мастерская"}
 DEFAULT_MONITOR_INTERVAL = 60
 DEFAULT_BODY_LIMIT_BYTES = 256_000
+DEFAULT_LOCAL_DATABASE_URL = "postgresql+psycopg://paymentops:paymentops@127.0.0.1:5432/paymentops"
+VALID_APP_ENVS = frozenset({"development", "production", "test"})
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize PostgreSQL URLs to the SQLAlchemy + Psycopg 3 driver dialect."""
+    cleaned = url.strip()
+    if not cleaned:
+        raise ValueError("DATABASE_URL must not be empty")
+    if cleaned.startswith("postgresql+psycopg://"):
+        return cleaned
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned[len("postgres://") :]
+    raise ValueError("Only PostgreSQL DATABASE_URL values are supported (postgresql+psycopg:// or postgresql://)")
+
+
+def resolve_database_url(
+    env: dict[str, str] | None = None,
+    *,
+    explicit: str | None = None,
+) -> str:
+    """Resolve PostgreSQL connection URL from explicit override, DATABASE_URL, or POSTGRES_* variables."""
+    if explicit is not None:
+        return normalize_database_url(explicit)
+    source = os.environ if env is None else env
+    raw = source.get("DATABASE_URL", "").strip()
+    if raw:
+        return normalize_database_url(raw)
+    if any(source.get(k) for k in ("POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD")):
+        user = quote_plus(source.get("POSTGRES_USER", "paymentops"))
+        password = quote_plus(source.get("POSTGRES_PASSWORD", "paymentops"))
+        host = source.get("POSTGRES_HOST", "127.0.0.1")
+        port = source.get("POSTGRES_PORT", "5432")
+        database = quote_plus(source.get("POSTGRES_DB", "paymentops"))
+        return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{database}"
+    return DEFAULT_LOCAL_DATABASE_URL
+
+
+def _parse_allowed_hosts(app_domain: str, extra: str) -> tuple[str, ...]:
+    hosts: list[str] = ["localhost", "127.0.0.1", "[::1]"]
+    candidates = [app_domain] + [item.strip() for item in extra.split(",") if item.strip()]
+    for candidate in candidates:
+        host = candidate.split("://")[-1].split("/")[0].split(":")[0].strip()
+        if host and host != "*" and host not in hosts:
+            hosts.append(host)
+    return tuple(hosts)
 
 
 @dataclass(frozen=True)
@@ -83,7 +132,7 @@ class ModelSettings:
     provider: str
     model: str
     api_key: str = field(repr=False)
-    ledger_path: str = "var/model-budget.sqlite"
+    database_url: str = ""
     allocation: str = "pilot"
     budget_limit_micro: int = 0
     billing_currency: str = "USD"
@@ -92,14 +141,24 @@ class ModelSettings:
     context_limit: int = 1_048_576
 
     @classmethod
-    def from_env(cls, env: dict[str, str] | None = None) -> "ModelSettings | None":
+    def from_env(
+        cls,
+        env: dict[str, str] | None = None,
+        *,
+        database_url: str | None = None,
+    ) -> "ModelSettings | None":
         source = os.environ if env is None else env
         if source.get("PAYMENTOPS_ALLOW_PAID_AI") != "1":
             return None
         try:
             selected = source["PAYMENTOPS_AI_PROVIDER"]
-            path = source["PAYMENTOPS_AI_LEDGER"]
             allocation = source["PAYMENTOPS_AI_ALLOCATION"]
+            ai_db_override = source.get("PAYMENTOPS_AI_DATABASE_URL", "").strip()
+            resolved_db = (
+                normalize_database_url(ai_db_override)
+                if ai_db_override
+                else (normalize_database_url(database_url) if database_url else resolve_database_url(source))
+            )
             if selected == "timeweb":
                 rubles = source["PAYMENTOPS_AI_LIMIT_RUB"]
                 if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", rubles):
@@ -108,7 +167,7 @@ class ModelSettings:
                     provider="timeweb",
                     model=source["TIMEWEB_MODEL"],
                     api_key=source["TIMEWEB_AI_TOKEN"],
-                    ledger_path=path,
+                    database_url=resolved_db,
                     allocation=allocation,
                     budget_limit_micro=int(Decimal(rubles) * 1_000_000),
                     billing_currency="RUB",
@@ -122,7 +181,7 @@ class ModelSettings:
                     provider="deepseek",
                     model="deepseek-flash",
                     api_key=source["DEEPSEEK_API_KEY"],
-                    ledger_path=path,
+                    database_url=resolved_db,
                     allocation=allocation,
                     budget_limit_micro=limit_micro,
                     billing_currency="USD",
@@ -136,7 +195,7 @@ class ModelSettings:
                 provider="openai",
                 model=source["PAYMENTOPS_MODEL"],
                 api_key=source["OPENAI_API_KEY"],
-                ledger_path=path,
+                database_url=resolved_db,
                 allocation=allocation,
                 budget_limit_micro=limit_micro,
                 billing_currency="USD",
@@ -152,7 +211,14 @@ class ModelSettings:
 
 @dataclass(frozen=True)
 class AppSettings:
-    db_path: str
+    database_url: str = field(repr=False)
+    app_env: str = "development"
+    app_domain: str = "localhost"
+    allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
+    backend_host: str = "0.0.0.0"
+    backend_port: int = 8787
+    log_level: str = "INFO"
+    auto_migrate: bool = False
     test_shop: TestShopSettings | None = None
     model: ModelSettings | None = None
     monitoring_enabled: bool = True
@@ -170,18 +236,37 @@ class AppSettings:
     def from_env(
         cls,
         *,
-        db_path: str | Path | None = None,
+        database_url: str | None = None,
         test_shop: TestShopSettings | None = None,
         monitoring_enabled: bool = True,
+        auto_migrate: bool | None = None,
         env: dict[str, str] | None = None,
     ) -> "AppSettings":
         source = os.environ if env is None else env
+        resolved_env = source.get("APP_ENV", "development").strip().lower() or "development"
+        if resolved_env not in VALID_APP_ENVS:
+            raise ValueError(f"Invalid APP_ENV: {resolved_env}")
         resolved_shop = test_shop if test_shop is not None else TestShopSettings.from_env(source)
-        default_name = "test-shop.sqlite" if resolved_shop else "paymentops.sqlite"
-        resolved_db = str(db_path or source.get("PAYMENTOPS_DB") or (ROOT / "var" / default_name))
-        resolved_model = ModelSettings.from_env(source)
+        resolved_db = resolve_database_url(source, explicit=database_url)
+        resolved_model = ModelSettings.from_env(source, database_url=resolved_db)
+        app_domain = source.get("APP_DOMAIN", "localhost").strip() or "localhost"
+        extra_hosts = source.get("APP_ALLOWED_HOSTS", "")
+        allowed_hosts = _parse_allowed_hosts(app_domain, extra_hosts)
+        backend_host = source.get("BACKEND_HOST", "0.0.0.0").strip() or "0.0.0.0"
+        backend_port = int(source.get("BACKEND_PORT", "8787"))
+        log_level = source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
+        resolved_auto_migrate = (
+            auto_migrate if auto_migrate is not None else (source.get("PAYMENTOPS_AUTO_MIGRATE") == "1")
+        )
         return cls(
-            db_path=resolved_db,
+            database_url=resolved_db,
+            app_env=resolved_env,
+            app_domain=app_domain,
+            allowed_hosts=allowed_hosts,
+            backend_host=backend_host,
+            backend_port=backend_port,
+            log_level=log_level,
+            auto_migrate=resolved_auto_migrate,
             test_shop=resolved_shop,
             model=resolved_model,
             monitoring_enabled=monitoring_enabled,

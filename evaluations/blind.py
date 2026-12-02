@@ -11,8 +11,8 @@ import subprocess
 
 from backend.app.application.agent import (
     BENCHMARK_SYSTEM_PROMPT as SYSTEM,
-    CANONICAL_ACTIONS as ACTIONS,
-    INCIDENT_CATEGORIES as CATEGORIES,
+    CANONICAL_ACTIONS as ACTIONS,  # noqa: F401
+    INCIDENT_CATEGORIES as CATEGORIES,  # noqa: F401
     PROGRESSIVE_READ_PATCH_MAP as READS,
     AgentBudget,
     AgentFocus,

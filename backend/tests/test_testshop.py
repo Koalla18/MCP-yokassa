@@ -61,9 +61,9 @@ async def mock_session(gateway, shop):
     yield gateway
 
 
-def app(path, gw):
+def app(db_url, gw):
     return create_app(
-        path,
+        db_url,
         live=SETTINGS,
         monitoring=False,
         gateway_factory=lambda uow: YooKassaPaymentGateway(
@@ -75,9 +75,11 @@ def app(path, gw):
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(pg_database_url):
     gateway = GatewayDouble()
-    with TestClient(app(tmp_path / "live.sqlite", gateway), base_url="http://localhost") as client:
+    with TestClient(app(pg_database_url, gateway), base_url="http://localhost") as client:
+        assert client.get("/api/health/live").status_code == 200
+        assert client.get("/api/health/ready").status_code == 200
         assert client.get(BASE).status_code == 401
         client.auth = ("operator", SETTINGS.operator_password)
         data = client.get(BASE).json()
@@ -106,6 +108,8 @@ def authorize(client):
     )
 
 
+@pytest.mark.integration
+@pytest.mark.postgres
 def test_authenticated_shop_whole_journey_through_mock_transport(setup, monkeypatch):
     client, gateway = setup
     monkeypatch.delenv("PAYMENTOPS_TEST_WRITES", raising=False)
@@ -129,6 +133,8 @@ def test_authenticated_shop_whole_journey_through_mock_transport(setup, monkeypa
     assert gateway.writes == 1
 
 
+@pytest.mark.integration
+@pytest.mark.postgres
 def test_external_race_and_failed_scan_block_writes(setup, monkeypatch):
     client, gateway = setup
     monkeypatch.setenv("PAYMENTOPS_TEST_WRITES", "1")
@@ -141,11 +147,12 @@ def test_external_race_and_failed_scan_block_writes(setup, monkeypatch):
     assert result["metrics"]["recoverable_minor"] == 0 and gateway.writes == 0
 
 
-def test_shop_and_fixture_databases_cannot_be_reused(tmp_path):
-    path = tmp_path / "db.sqlite"
-    with TestClient(create_app(path, monitoring=False), base_url="http://localhost"):
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_shop_and_fixture_databases_cannot_be_reused(pg_database_url):
+    with TestClient(create_app(pg_database_url, monitoring=False), base_url="http://localhost"):
         pass
-    with pytest.raises(RuntimeError), TestClient(app(path, GatewayDouble()), base_url="http://localhost"):
+    with pytest.raises(RuntimeError), TestClient(app(pg_database_url, GatewayDouble()), base_url="http://localhost"):
         pass
 
 

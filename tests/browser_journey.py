@@ -1,35 +1,36 @@
-"""Real-browser acceptance on an ephemeral synthetic server. No external providers."""
+"""Real-browser acceptance on an ephemeral synthetic server backed by PostgreSQL. No external providers."""
 import argparse
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import re
 import socket
 from threading import Thread
-import tempfile
 import time
 
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from backend.app.main import create_app
 
+
 @contextmanager
-def server(path):
+def server(database_url: str | None = None):
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1",0))
-        app = create_app(path,monitoring=False)
-        srv = uvicorn.Server(uvicorn.Config(app,log_level="warning"))
-        thread = Thread(target=srv.run,kwargs={"sockets":[sock]},daemon=True)
+        sock.bind(("127.0.0.1", 0))
+        app = create_app(database_url=database_url, monitoring=False, auto_migrate=True)
+        srv = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:
             for _ in range(200):
                 if srv.started:
                     break
-                time.sleep(.02)
+                time.sleep(0.02)
             if not srv.started:
                 raise RuntimeError("Local acceptance server did not start")
             yield f"http://127.0.0.1:{sock.getsockname()[1]}"
         finally:
-            srv.should_exit=True
+            srv.should_exit = True
             thread.join(5)
 
 def import_business_profile(page):
@@ -104,10 +105,18 @@ def check(url, output, channel):
         browser.close()
 
 if __name__ == "__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--screenshot",type=Path)
-    parser.add_argument("--channel",default="chrome",help="Use chrome, msedge or chromium installed by Playwright")
-    args=parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp,server(Path(tmp)/"desk.sqlite") as url:
-        check(url,args.screenshot,args.channel)
-    print("Browser journey passed: stage comparison, scan, investigation, approval, synthetic buyer, independent verification, CSV onboarding, profile isolation and mobile layout.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--channel", default="chrome", help="Use chrome, msedge or chromium installed by Playwright")
+    parser.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="PostgreSQL DATABASE_URL")
+    parser.add_argument("--url", help="Existing running application URL (for example http://localhost:8080)")
+    args = parser.parse_args()
+    if args.url:
+        check(args.url, args.screenshot, args.channel)
+    else:
+        with server(args.database_url) as url:
+            check(url, args.screenshot, args.channel)
+    print(
+        "Browser journey passed: stage comparison, scan, investigation, approval, "
+        "synthetic buyer, independent verification, CSV onboarding, profile isolation and mobile layout."
+    )

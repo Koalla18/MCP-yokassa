@@ -1,7 +1,7 @@
-"""Composition Root: wires settings, infrastructure adapters, Agent Engine, and Application Use Cases."""
+"""Composition Root: wires settings, PostgreSQL persistence, adapters, Agent Engine, and Use Cases."""
 
 from collections.abc import Callable
-from pathlib import Path
+import logging
 
 from ..application.agent import AgentBudget, AgentOrchestrator
 from ..application.ports import Clock, FixtureSettlementPort, LLMProvider, PaymentGateway
@@ -24,9 +24,17 @@ from ..infrastructure.config import AppSettings, TestShopSettings
 from ..infrastructure.fixture.fixture_gateway import FixturePaymentGateway
 from ..infrastructure.fixture.sample_data import dataset
 from ..infrastructure.llm.providers import build_llm_provider
-from ..infrastructure.persistence.repositories import SqliteUnitOfWorkFactory
-from ..infrastructure.persistence.sqlite import migrate_database
+from ..infrastructure.persistence.database import (
+    get_current_revision,
+    get_head_revision,
+    run_migrations,
+    seed_workspaces,
+    verify_schema_current,
+)
+from ..infrastructure.persistence.repositories import PostgresUnitOfWorkFactory
 from ..infrastructure.yookassa.live_gateway import YooKassaPaymentGateway
+
+logger = logging.getLogger(__name__)
 
 
 class AppContainer:
@@ -38,13 +46,17 @@ class AppContainer:
         *,
         clock: Clock | None = None,
         gateway: PaymentGateway | None = None,
-        gateway_factory: Callable[[SqliteUnitOfWorkFactory], PaymentGateway] | None = None,
+        gateway_factory: Callable[[PostgresUnitOfWorkFactory], PaymentGateway] | None = None,
         llm_provider: LLMProvider | None = None,
         agent_budget: AgentBudget | None = None,
     ):
         self.settings = settings
         self.clock: Clock = clock or SystemClock()
-        self.uow_factory = SqliteUnitOfWorkFactory(settings.db_path, clock=self.clock)
+        self.uow_factory = PostgresUnitOfWorkFactory(
+            settings.database_url,
+            clock=self.clock,
+            monitor_interval=settings.monitor_interval_seconds,
+        )
 
         if gateway is not None:
             self.gateway: PaymentGateway = gateway
@@ -65,7 +77,9 @@ class AppContainer:
             else None
         )
         self.llm_provider: LLMProvider | None = (
-            llm_provider if llm_provider is not None else build_llm_provider(settings.model)
+            llm_provider
+            if llm_provider is not None
+            else build_llm_provider(settings.model, engine=self.uow_factory.engine)
         )
         self.model_tag: str | None = (
             f"{self.llm_provider.name}/{self.llm_provider.model}/investigator-v1"
@@ -125,18 +139,93 @@ class AppContainer:
     def mode(self) -> str:
         return "LIVE MCP" if self.settings.test_shop is not None else "FIXTURE"
 
-    def startup(self) -> None:
-        seed_fn = (
+    def _seed_fn(self):
+        return (
             (lambda profile: self.settings.test_shop.seed(profile, self.clock.utc_iso()))
             if self.settings.test_shop is not None
             else dataset
         )
-        migrate_database(self.settings.db_path, self.settings.profiles, seed_fn, clock=self.clock)
+
+    def migrate(self) -> str:
+        """Apply Alembic migrations explicitly under PostgreSQL advisory lock."""
+        return run_migrations(self.settings.database_url)
+
+    def seed(self) -> None:
+        """Validate shop/environment scope and idempotently seed configured profiles."""
+        seed_workspaces(
+            self.uow_factory.engine,
+            self.settings.profiles,
+            self._seed_fn(),
+            clock=self.clock,
+        )
+
+    def startup(self) -> None:
+        """Verify PostgreSQL schema (migrating only if explicitly enabled) and seed profiles."""
+        if self.settings.auto_migrate:
+            self.migrate()
+        else:
+            verify_schema_current(self.uow_factory.engine)
+        self.seed()
+
+    def shutdown(self) -> None:
+        """Release PostgreSQL connection pool cleanly on graceful shutdown."""
+        self.uow_factory.dispose()
+
+    def liveness(self) -> dict:
+        return {"status": "ok", "mode": self.mode}
+
+    def readiness(self) -> tuple[bool, dict]:
+        head = get_head_revision()
+        try:
+            current = get_current_revision(self.uow_factory.engine)
+        except Exception as exc:
+            logger.warning("readiness_db_unavailable: %s", type(exc).__name__)
+            return (
+                False,
+                {
+                    "status": "not_ready",
+                    "database": "unreachable",
+                    "expected_revision": head,
+                    "mode": self.mode,
+                },
+            )
+        ready = current == head
+        return (
+            ready,
+            {
+                "status": "ready" if ready else "not_ready",
+                "database": "ok" if ready else "schema_outdated",
+                "alembic_revision": current,
+                "expected_revision": head,
+                "mode": self.mode,
+                "integrations": {
+                    "payment_gateway": self.mode,
+                    "llm_provider": (
+                        f"{self.llm_provider.name}:{self.llm_provider.model}"
+                        if self.llm_provider is not None
+                        else "RULES"
+                    ),
+                },
+            },
+        )
 
     def health(self) -> dict:
         with self.uow_factory.begin(write=False) as uow:
-            version = uow.database_version()
-        return {"status": "ok", "database_version": version, "mode": self.mode}
+            revision = uow.database_version()
+        return {
+            "status": "ok",
+            "database_version": revision,
+            "alembic_revision": revision,
+            "mode": self.mode,
+            "integrations": {
+                "payment_gateway": self.mode,
+                "llm_provider": (
+                    f"{self.llm_provider.name}:{self.llm_provider.model}"
+                    if self.llm_provider is not None
+                    else "RULES"
+                ),
+            },
+        }
 
     def config(self) -> dict:
         return {"default_profile": next(iter(self.settings.profiles)), "mode": self.mode}
@@ -145,18 +234,20 @@ class AppContainer:
     def build(
         cls,
         *,
-        db_path: str | Path | None = None,
+        database_url: str | None = None,
         test_shop: TestShopSettings | None = None,
-        gateway_factory: Callable[[SqliteUnitOfWorkFactory], PaymentGateway] | None = None,
+        gateway_factory: Callable[[PostgresUnitOfWorkFactory], PaymentGateway] | None = None,
         llm_provider: LLMProvider | None = None,
         monitoring: bool = True,
+        auto_migrate: bool | None = None,
         clock: Clock | None = None,
         env: dict[str, str] | None = None,
     ) -> "AppContainer":
         settings = AppSettings.from_env(
-            db_path=db_path,
+            database_url=database_url,
             test_shop=test_shop,
             monitoring_enabled=monitoring,
+            auto_migrate=auto_migrate,
             env=env,
         )
         return cls(

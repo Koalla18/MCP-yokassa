@@ -68,6 +68,7 @@ def create_session_dependency(uow_factory: UnitOfWorkFactory, clock: Clock):
             SESSION_COOKIE,
             new_token,
             httponly=True,
+            secure=request.url.scheme == "https",
             samesite="strict",
             max_age=SESSION_TTL_SECONDS,
             path="/api/",

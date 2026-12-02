@@ -1,4 +1,4 @@
-"""FastAPI application factory with security headers, body limits, and DomainError translation."""
+"""FastAPI application factory with security headers, reverse-proxy support, body limits, and DomainError translation."""
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
@@ -28,6 +28,7 @@ CSP_HEADER = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
 )
+PROBE_PATHS = frozenset({"/api/health/live", "/api/health/ready"})
 
 
 def _status_for_domain_error(exc: DomainError) -> int:
@@ -54,26 +55,29 @@ def create_http_app(container: AppContainer) -> FastAPI:
     async def lifespan(_app: FastAPI):
         container.startup()
         task = asyncio.create_task(worker.run_forever()) if settings.monitoring_enabled else None
-        yield
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            container.shutdown()
 
     app = FastAPI(
         title="PaymentOps Autopilot",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
     app.state.container = container
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
-        if settings.test_shop is not None:
+        if settings.test_shop is not None and request.url.path not in PROBE_PATHS:
             if not verify_basic_auth(request.headers.get("authorization", ""), settings.test_shop.operator_password):
                 return Response(
                     status_code=401,

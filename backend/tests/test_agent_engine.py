@@ -4,7 +4,6 @@ import asyncio
 from copy import deepcopy
 import json
 
-import pytest
 
 from backend.app.application.agent import (
     OPERATOR_FINISH_TOOL,

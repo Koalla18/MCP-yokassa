@@ -1,9 +1,13 @@
-"""Synthetic payment gateway backed by an isolated local SQLite provider table."""
+"""Synthetic payment gateway backed by an isolated PostgreSQL fixture_payments table."""
 
 from uuid import uuid4
 
+from sqlalchemy import Engine, select, update
+from sqlalchemy.orm import Session
+
 from ...domain.models import ProviderPayment, RecoveryAction
-from ..persistence.sqlite import sqlite_transaction
+from ..persistence.database import create_pg_engine
+from ..persistence.orm import FixturePaymentModel
 
 
 class FixturePaymentGateway:
@@ -11,8 +15,13 @@ class FixturePaymentGateway:
 
     mode = "FIXTURE"
 
-    def __init__(self, db_or_uow):
-        self.path = str(db_or_uow.path if hasattr(db_or_uow, "path") else db_or_uow)
+    def __init__(self, engine_or_uow):
+        if hasattr(engine_or_uow, "engine"):
+            self._engine: Engine = engine_or_uow.engine
+        elif isinstance(engine_or_uow, Engine):
+            self._engine = engine_or_uow
+        else:
+            self._engine = create_pg_engine(str(engine_or_uow))
 
     def writes_enabled(self) -> bool:
         return True
@@ -22,22 +31,21 @@ class FixturePaymentGateway:
 
     async def create_payment(self, action: RecoveryAction) -> ProviderPayment:
         provider_id = "fx_" + uuid4().hex
-        with sqlite_transaction(self.path, write=True) as db:
-            db.execute(
-                """INSERT INTO fixture_provider
-                   (id,profile,correlation,merchant_id,entity_id,stage,amount_minor,currency,status)
-                   VALUES (?,?,?,?,?,?,?,?,'pending')""",
-                (
-                    provider_id,
-                    action.profile,
-                    action.id,
-                    action.merchant_id,
-                    action.entity_id,
-                    action.stage,
-                    action.amount_minor,
-                    action.currency,
-                ),
+        with Session(self._engine) as session:
+            session.add(
+                FixturePaymentModel(
+                    id=provider_id,
+                    profile=action.profile,
+                    correlation=action.id,
+                    merchant_id=action.merchant_id,
+                    entity_id=action.entity_id,
+                    stage=action.stage,
+                    amount_minor=action.amount_minor,
+                    currency=action.currency,
+                    status="pending",
+                )
             )
+            session.commit()
         return ProviderPayment(
             id=provider_id,
             status="pending",
@@ -51,30 +59,38 @@ class FixturePaymentGateway:
         )
 
     async def read_payment(self, action: RecoveryAction) -> ProviderPayment | None:
-        with sqlite_transaction(self.path) as db:
-            row = db.execute(
-                "SELECT * FROM fixture_provider WHERE profile=? AND correlation=?",
-                (action.profile, action.id),
-            ).fetchone()
+        with Session(self._engine) as session:
+            row = session.execute(
+                select(FixturePaymentModel).where(
+                    FixturePaymentModel.profile == action.profile,
+                    FixturePaymentModel.correlation == action.id,
+                )
+            ).scalar_one_or_none()
         if row is None:
             return None
         return ProviderPayment(
-            id=row["id"],
-            status=row["status"],
-            amount_minor=row["amount_minor"],
-            currency=row["currency"],
-            profile=row["profile"],
-            merchant_id=row["merchant_id"],
-            entity_id=row["entity_id"],
-            stage=row["stage"],
-            correlation=row["correlation"],
+            id=row.id,
+            status=row.status,
+            amount_minor=row.amount_minor,
+            currency=row.currency,
+            profile=row.profile,
+            merchant_id=row.merchant_id,
+            entity_id=row.entity_id,
+            stage=row.stage,
+            correlation=row.correlation,
         )
 
     async def settle_payment(self, action: RecoveryAction) -> bool:
-        with sqlite_transaction(self.path, write=True) as db:
-            cur = db.execute(
-                """UPDATE fixture_provider SET status='succeeded'
-                   WHERE profile=? AND correlation=? AND id=? AND status IN ('pending','succeeded')""",
-                (action.profile, action.id, action.provider_id),
+        with Session(self._engine) as session:
+            result = session.execute(
+                update(FixturePaymentModel)
+                .where(
+                    FixturePaymentModel.profile == action.profile,
+                    FixturePaymentModel.correlation == action.id,
+                    FixturePaymentModel.id == action.provider_id,
+                    FixturePaymentModel.status.in_(("pending", "succeeded")),
+                )
+                .values(status="succeeded")
             )
-            return cur.rowcount == 1
+            session.commit()
+            return result.rowcount == 1

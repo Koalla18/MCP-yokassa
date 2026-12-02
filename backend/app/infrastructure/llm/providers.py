@@ -10,7 +10,7 @@ import httpx
 from ...application.ports import ModelError, ModelTurn
 from ..config import ModelSettings
 from ..observability import log_event
-from .budget import SqliteBudgetLedger
+from .budget import BudgetLedger, PostgresBudgetLedger
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ class OpenAIProvider:
         *,
         model: str,
         api_key: str,
-        ledger: SqliteBudgetLedger,
+        ledger: BudgetLedger,
         input_rate: str,
         output_rate: str,
         context_limit: int,
@@ -157,7 +157,7 @@ class DeepSeekProvider(DeepSeekToolProvider):
     name = "DEEPSEEK"
     endpoint = "https://api.deepseek.com/chat/completions"
 
-    def __init__(self, *, api_key: str, ledger: SqliteBudgetLedger, transport=None):
+    def __init__(self, *, api_key: str, ledger: BudgetLedger, transport=None):
         super().__init__(
             model="deepseek-flash",
             api_key=api_key,
@@ -178,11 +178,16 @@ class TimewebProvider(DeepSeekToolProvider):
     model_pattern = r"(?ai)(?:deepseek/)?deepseek-(?:v4[.-]1-)?flash(?:-[0-9]{4,8})?"
 
 
-def build_llm_provider(settings: ModelSettings | None) -> OpenAIProvider | None:
+def build_llm_provider(
+    settings: ModelSettings | None,
+    *,
+    engine=None,
+) -> OpenAIProvider | None:
     if settings is None:
         return None
-    ledger = SqliteBudgetLedger(
-        settings.ledger_path,
+    target = engine if engine is not None else settings.database_url
+    ledger = PostgresBudgetLedger(
+        target,
         settings.allocation,
         settings.budget_limit_micro,
         currency=settings.billing_currency,

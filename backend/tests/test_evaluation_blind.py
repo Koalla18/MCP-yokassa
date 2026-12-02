@@ -1,6 +1,5 @@
 import asyncio
 from copy import deepcopy
-import json
 from types import SimpleNamespace
 
 import pytest

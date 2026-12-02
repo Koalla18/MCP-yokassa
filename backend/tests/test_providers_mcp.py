@@ -29,7 +29,9 @@ class Session:
         self.calls = []
 
     async def list_tools(self, *, cursor):
-        tool = lambda n: NS(name=n, inputSchema={"type": "object", "properties": {k: {} for k in SCHEMAS[n]}})
+        def tool(n):
+            return NS(name=n, inputSchema={"type": "object", "properties": {k: {} for k in SCHEMAS[n]}})
+
         return NS(tools=[tool(n) for n in SCHEMAS], nextCursor=None)
 
     async def call_tool(self, name, args):

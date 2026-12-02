@@ -1,6 +1,5 @@
 """ASGI entrypoint and thin compatibility factory delegating to Bootstrap + HTTP Presentation."""
 
-from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI
@@ -8,25 +7,27 @@ from fastapi import FastAPI
 from .application.ports import Clock, LLMProvider, PaymentGateway
 from .bootstrap.container import AppContainer
 from .infrastructure.config import AppSettings, TestShopSettings
-from .infrastructure.persistence.repositories import SqliteUnitOfWorkFactory
+from .infrastructure.persistence.repositories import PostgresUnitOfWorkFactory
 from .presentation.http.app import create_http_app
 
 
 def create_app(
-    db_path: str | Path | None = None,
+    database_url: str | None = None,
     *,
-    gateway_factory: Callable[[SqliteUnitOfWorkFactory], PaymentGateway] | None = None,
+    gateway_factory: Callable[[PostgresUnitOfWorkFactory], PaymentGateway] | None = None,
     model: LLMProvider | None = None,
     monitoring: bool = True,
+    auto_migrate: bool = False,
     live: TestShopSettings | None = None,
     clock: Clock | None = None,
 ) -> FastAPI:
     """Create a FastAPI app wired through AppContainer with zero import-time side effects."""
     settings = AppSettings.from_env(
-        db_path=db_path,
+        database_url=database_url,
         test_shop=live,
         monitoring_enabled=monitoring,
-        env={} if (db_path is not None or live is not None or model is not None) else None,
+        auto_migrate=auto_migrate,
+        env={} if (database_url is not None or live is not None or model is not None) else None,
     )
     container = AppContainer(
         settings,

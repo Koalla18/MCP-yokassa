@@ -1,28 +1,39 @@
-"""Infrastructure adapter tests: budget ledger, LLM provider reserve, MCP error preservation, live gateway recovery."""
+"""Infrastructure adapter tests: PostgreSQL repositories, concurrency, Alembic, budget ledger, MCP, live gateway."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-import os
-import stat
+import json
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
 import mcp
 import mcp.client.streamable_http as streamable_http
 import pytest
+from sqlalchemy import text
 
 from backend.app.application.ports import ModelError
+from backend.app.domain.errors import ConflictError
 from backend.app.domain.models import RecoveryAction
 from backend.app.infrastructure.clock import FrozenClock
-from backend.app.infrastructure.config import AppSettings, TestShopSettings
-from backend.app.infrastructure.llm.budget import SqliteBudgetLedger
+from backend.app.infrastructure.config import AppSettings, TestShopSettings, normalize_database_url
+from backend.app.infrastructure.fixture.sample_data import dataset
+from backend.app.infrastructure.llm.budget import InMemoryBudgetLedger, PostgresBudgetLedger
 from backend.app.infrastructure.llm.providers import TimewebProvider
-from backend.app.infrastructure.persistence.repositories import SqliteUnitOfWorkFactory
-from backend.app.infrastructure.persistence.sqlite import migrate_database
+from backend.app.infrastructure.persistence.database import (
+    get_current_revision,
+    get_head_revision,
+    run_migrations,
+    seed_workspaces,
+    verify_schema_current,
+)
+from backend.app.infrastructure.persistence.repositories import PostgresUnitOfWorkFactory
 from backend.app.infrastructure.yookassa import mcp_client
 from backend.app.infrastructure.yookassa.live_gateway import YooKassaPaymentGateway, correlation_marker
 from backend.app.infrastructure.yookassa.mcp_client import GatewayError, yookassa_session
+from scripts.migrate_sqlite_to_postgres import migrate_sqlite_to_postgres
 
 
 def _shop_settings() -> TestShopSettings:
@@ -39,12 +50,13 @@ def _sample_action(
     action_id: str = "act_abc123",
     provider_id: str | None = None,
     status: str = "uncertain",
+    entity_id: str = "ORD-1",
 ) -> RecoveryAction:
     return RecoveryAction(
         id=action_id,
         profile="studio",
-        case_id="case-1",
-        entity_id="ORD-1",
+        case_id=f"ob:{entity_id}:full",
+        entity_id=entity_id,
         stage="full",
         revision=1,
         amount_minor=50000,
@@ -60,9 +72,10 @@ def _sample_action(
     )
 
 
-def test_budget_ledger_file_mode_wal_and_non_negative_release(tmp_path):
-    db_path = tmp_path / "budget.sqlite3"
-    ledger = SqliteBudgetLedger(db_path, "alloc-1", 100_000, currency="RUB")
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_postgres_budget_ledger_non_negative_release_and_currency_isolation(pg_engine):
+    ledger = PostgresBudgetLedger(pg_engine, "alloc-1", 100_000, currency="RUB")
     ledger.debit(40_000)
     assert ledger.spent() == 40_000
     assert ledger.remaining() == 60_000
@@ -72,15 +85,19 @@ def test_budget_ledger_file_mode_wal_and_non_negative_release(tmp_path):
     assert ledger.spent() == 0
     assert ledger.remaining() == 100_000
 
-    if os.name != "nt":
-        assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
-
     ledger.debit(100_000)
     with pytest.raises(ModelError, match="budget_exhausted"):
         ledger.debit(1)
 
+    # USD allocation with same name is isolated from RUB allocation
+    usd_ledger = PostgresBudgetLedger(pg_engine, "alloc-1", 50_000, currency="USD")
+    usd_ledger.debit(10_000)
+    assert usd_ledger.spent() == 10_000
+    assert ledger.spent() == 100_000
 
-def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tokens(tmp_path):
+
+@pytest.mark.unit
+def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tokens():
     messages = [{"role": "system", "content": "test"}, {"role": "user", "content": "{}"}]
     tools = [
         {
@@ -91,7 +108,7 @@ def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tok
             },
         }
     ]
-    probe_ledger = SqliteBudgetLedger(tmp_path / "probe.sqlite3", "p", 50_000_000, currency="RUB")
+    probe_ledger = InMemoryBudgetLedger("p", 50_000_000, currency="RUB")
     probe = TimewebProvider(
         model="deepseek/deepseek-v4.1-flash",
         api_key="tok",
@@ -107,7 +124,7 @@ def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tok
     assert reserve < 1_000_000  # < 1 RUB
 
     # Failure holds the reserve so a tight budget of 1.5x reserve blocks the second call
-    tight_ledger = SqliteBudgetLedger(tmp_path / "tight.sqlite3", "t", int(reserve * 1.5), currency="RUB")
+    tight_ledger = InMemoryBudgetLedger("t", int(reserve * 1.5), currency="RUB")
     failing_provider = TimewebProvider(
         model="deepseek/deepseek-v4.1-flash",
         api_key="tok",
@@ -145,7 +162,7 @@ def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tok
             },
         )
 
-    ok_ledger = SqliteBudgetLedger(tmp_path / "ok.sqlite3", "ok", 5_000_000, currency="RUB")
+    ok_ledger = InMemoryBudgetLedger("ok", 5_000_000, currency="RUB")
     ok_provider = TimewebProvider(
         model="deepseek/deepseek-v4.1-flash",
         api_key="tok",
@@ -162,6 +179,7 @@ def test_timeweb_request_bound_reserve_holds_on_failure_and_accepts_overhead_tok
     assert ok_ledger.spent() == turn.estimated_microrub
 
 
+@pytest.mark.unit
 def test_yookassa_session_preserves_gateway_error_from_discover(monkeypatch):
     class DuplicateToolSession:
         async def initialize(self):
@@ -191,15 +209,16 @@ def test_yookassa_session_preserves_gateway_error_from_discover(monkeypatch):
         asyncio.run(_run())
 
 
-def test_live_gateway_read_payment_recovers_confirmation_url_and_detects_ambiguity(tmp_path):
-    db_path = tmp_path / "live.sqlite3"
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_live_gateway_read_payment_recovers_confirmation_url_and_detects_ambiguity(pg_engine):
     settings = _shop_settings()
-    migrate_database(
-        db_path,
+    seed_workspaces(
+        pg_engine,
         {"studio": "Студия"},
         lambda p: settings.seed(p, "2026-12-02T10:00:00Z"),
     )
-    uow_factory = SqliteUnitOfWorkFactory(db_path)
+    uow_factory = PostgresUnitOfWorkFactory(pg_engine)
     clock = FrozenClock(datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC))
     action = _sample_action(action_id="act_rec1", provider_id=None)
     marker = correlation_marker(action.id)
@@ -297,15 +316,16 @@ def test_live_gateway_read_payment_recovers_confirmation_url_and_detects_ambigui
         assert uow.actions.list_for_profile("studio") == []
 
 
-def test_action_repository_updates_and_clears_confirmation_url(tmp_path):
-    db_path = tmp_path / "repo.sqlite3"
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_action_repository_updates_and_clears_confirmation_url(pg_engine):
     settings = _shop_settings()
-    migrate_database(
-        db_path,
+    seed_workspaces(
+        pg_engine,
         {"studio": "Студия"},
         lambda p: settings.seed(p, "2026-12-02T10:00:00Z"),
     )
-    uow_factory = SqliteUnitOfWorkFactory(db_path)
+    uow_factory = PostgresUnitOfWorkFactory(pg_engine)
     action = _sample_action(action_id="act_url1", provider_id=None, status="approved")
     with uow_factory.begin(write=True) as uow:
         uow.actions.create(action)
@@ -333,17 +353,127 @@ def test_action_repository_updates_and_clears_confirmation_url(tmp_path):
         assert done.confirmation_url is None
 
 
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_postgres_partial_unique_index_prevents_concurrent_open_actions(pg_engine):
+    """PostgreSQL partial unique index guarantees at most one open recovery action per (profile, entity_id)."""
+    seed_workspaces(pg_engine, {"studio": "Студия"}, dataset)
+    uow_factory = PostgresUnitOfWorkFactory(pg_engine)
+
+    def try_create(idx: int) -> bool:
+        try:
+            with uow_factory.begin(write=True) as uow:
+                uow.actions.create(
+                    _sample_action(
+                        action_id=f"act_race_{idx}",
+                        status="approved",
+                        entity_id="BR-1042",
+                    )
+                )
+            return True
+        except ConflictError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(try_create, range(8)))
+    assert sum(results) == 1
+
+    # Once expired, a new action for the same entity becomes allowed again
+    with pg_engine.begin() as conn:
+        conn.execute(text("UPDATE recovery_actions SET status='expired' WHERE entity_id='BR-1042'"))
+    assert try_create(99) is True
+
+
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_postgres_advisory_locked_migrations_are_idempotent_under_concurrency(pg_database_url, pg_engine):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        revisions = list(pool.map(lambda _: run_migrations(pg_database_url), range(4)))
+    head = get_head_revision()
+    assert revisions == [head] * 4
+    assert get_current_revision(pg_engine) == head
+    assert verify_schema_current(pg_engine) == head
+
+
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_sqlite_to_postgres_migration_script_is_non_destructive(tmp_path, pg_database_url, pg_engine):
+    legacy_db = tmp_path / "legacy.sqlite"
+    budget_db = tmp_path / "legacy-budget.sqlite"
+    src_data = dataset("studio")
+    with sqlite3.connect(legacy_db) as db:
+        db.executescript(
+            """
+            CREATE TABLE workspaces (
+                profile TEXT PRIMARY KEY, source TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'assisted',
+                limit_minor INTEGER NOT NULL DEFAULT 5000000, version INTEGER NOT NULL DEFAULT 1, scanned_at TEXT
+            );
+            CREATE TABLE actions (
+                id TEXT PRIMARY KEY, profile TEXT NOT NULL, case_id TEXT NOT NULL, entity_id TEXT NOT NULL,
+                stage TEXT NOT NULL, revision INTEGER NOT NULL, amount_minor INTEGER NOT NULL,
+                currency TEXT NOT NULL, merchant_id TEXT NOT NULL, policy_version INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL, principal TEXT NOT NULL, created_at TEXT NOT NULL,
+                expires REAL NOT NULL, status TEXT NOT NULL, provider_id TEXT, verified_at TEXT,
+                claimed_at REAL, confirmation_url TEXT, last_polled REAL NOT NULL DEFAULT 0, model_tag TEXT
+            );
+            CREATE TABLE fixture_provider (
+                id TEXT PRIMARY KEY, profile TEXT NOT NULL, correlation TEXT NOT NULL UNIQUE,
+                merchant_id TEXT NOT NULL, entity_id TEXT NOT NULL, stage TEXT NOT NULL,
+                amount_minor INTEGER NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL
+            );
+            CREATE TABLE activity (
+                id INTEGER PRIMARY KEY, profile TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL,
+                message TEXT NOT NULL, subject TEXT
+            );
+            CREATE TABLE investigations (
+                id INTEGER PRIMARY KEY, profile TEXT NOT NULL, case_id TEXT NOT NULL, at TEXT NOT NULL,
+                result TEXT NOT NULL, fingerprint TEXT
+            );
+            """
+        )
+        db.execute("INSERT INTO workspaces(profile, source) VALUES (?, ?)", ("studio", json.dumps(src_data)))
+        db.execute(
+            "INSERT INTO activity(profile, at, kind, message, subject) VALUES (?,?,?,?,?)",
+            ("studio", "2026-12-02T09:00:00Z", "import", "Legacy audit row", None),
+        )
+        db.commit()
+    with sqlite3.connect(budget_db) as db:
+        db.execute("CREATE TABLE ai_spend (allocation TEXT PRIMARY KEY, used INTEGER NOT NULL)")
+        db.execute("INSERT INTO ai_spend VALUES ('RUB:pilot', 12345)")
+        db.commit()
+
+    stats = migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db)
+    assert stats["workspaces"] == 1
+    assert stats["audits"] == 1
+    assert stats["budgets"] == 1
+    assert legacy_db.is_file()  # Source SQLite file untouched
+
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM obligations WHERE profile='studio'")).scalar() == 10
+        assert (
+            conn.execute(text("SELECT used_micro FROM llm_budget_allocations WHERE allocation='RUB:pilot'")).scalar()
+            == 12345
+        )
+
+
+@pytest.mark.unit
 def test_app_settings_and_frozen_clock():
     settings = AppSettings.from_env(
-        db_path="/tmp/custom.sqlite",
+        database_url="postgresql://user:pass@pg-host:5432/customdb",
         monitoring_enabled=False,
-        env={},
+        env={"APP_ENV": "production", "APP_DOMAIN": "ops.example.com", "APP_ALLOWED_HOSTS": "backend"},
     )
-    assert settings.db_path == "/tmp/custom.sqlite"
+    assert settings.database_url == "postgresql+psycopg://user:pass@pg-host:5432/customdb"
+    assert settings.app_env == "production"
+    assert "ops.example.com" in settings.allowed_hosts
+    assert "backend" in settings.allowed_hosts
     assert settings.test_shop is None
     assert settings.model is None
     assert settings.monitoring_enabled is False
     assert set(settings.profiles) == {"studio", "workshop"}
+
+    with pytest.raises(ValueError, match="Only PostgreSQL DATABASE_URL"):
+        normalize_database_url("sqlite:///var/paymentops.sqlite")
 
     with pytest.raises(ValueError, match="Missing required LIVE_TEST setting"):
         AppSettings.from_env(env={"PAYMENTOPS_SOURCE": "LIVE_TEST"})

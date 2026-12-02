@@ -3,7 +3,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
-import sqlite3
 
 import httpx
 import pytest
@@ -15,7 +14,7 @@ from backend.app.application.agent import (
     SnapshotInvestigationDataSource,
 )
 from backend.app.application.ports import ModelError, ModelTurn
-from backend.app.infrastructure.llm.budget import SqliteBudgetLedger
+from backend.app.infrastructure.llm.budget import InMemoryBudgetLedger, PostgresBudgetLedger
 from backend.app.infrastructure.llm.providers import DeepSeekProvider, authorized_model
 
 
@@ -161,9 +160,10 @@ def test_single_pass_control_has_same_evidence_but_one_call():
     assert answer["usage"]["calls"] == 1 and len(provider.requests[0][1]) == 1
 
 
-def test_budget_survives_concurrent_calls_and_restart(tmp_path):
-    path = tmp_path / "budget.db"
-    ledger = SqliteBudgetLedger(path, "test", 100)
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+def test_budget_survives_concurrent_calls_and_restart(pg_engine):
+    ledger = PostgresBudgetLedger(pg_engine, "test", 100)
 
     def reserve():
         try:
@@ -175,10 +175,10 @@ def test_budget_survives_concurrent_calls_and_restart(tmp_path):
     with ThreadPoolExecutor(8) as pool:
         assert sum(pool.map(lambda _: reserve(), range(12))) == 2
     with pytest.raises(ModelError, match="budget_exhausted"):
-        SqliteBudgetLedger(path, "test", 100).debit(1)
+        PostgresBudgetLedger(pg_engine, "test", 100).debit(1)
 
 
-def test_deepseek_stable_route_non_thinking_and_token_accounting(tmp_path):
+def test_deepseek_stable_route_non_thinking_and_token_accounting():
     ds = make_source()
     refs = list(ds.ref_to_canonical.keys())
 
@@ -208,24 +208,23 @@ def test_deepseek_stable_route_non_thinking_and_token_accounting(tmp_path):
             },
         )
 
-    path = tmp_path / "spend.db"
+    ledger = InMemoryBudgetLedger("test", 500_000)
     model = DeepSeekProvider(
         api_key="synthetic-unit-value",
-        ledger=SqliteBudgetLedger(path, "test", 500_000),
+        ledger=ledger,
         transport=httpx.MockTransport(endpoint),
     )
     answer = asyncio.run(AgentOrchestrator().run(ds, model, single_pass=True)).to_workspace_record()
     assert answer["failure"] is None and answer["usage"]["estimated_microusd"] == 420
-    with sqlite3.connect(path) as db:
-        assert db.execute("SELECT used FROM ai_spend").fetchone()[0] == 420
+    assert ledger.spent() == 420
 
 
-def test_ambiguous_http_failure_holds_reservation_and_redacts_body(tmp_path):
+def test_ambiguous_http_failure_holds_reservation_and_redacts_body():
     def fail(request):
         return httpx.Response(500, text="private-transport-response")
 
     # Tight budget (~1.5x request-bound reserve of ~2,000 microUSD) so 1 failed call exhausts budget
-    ledger = SqliteBudgetLedger(tmp_path / "spend.db", "test", 3_000)
+    ledger = InMemoryBudgetLedger("test", 3_000)
     model = DeepSeekProvider(api_key="test-value", ledger=ledger, transport=httpx.MockTransport(fail))
     first = asyncio.run(AgentOrchestrator().run(make_source(), model)).to_workspace_record()
     assert first["failure"] == "model_response_unavailable"

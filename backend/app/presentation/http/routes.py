@@ -1,6 +1,7 @@
 """Thin async FastAPI routes delegating all work to Application Use Cases."""
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 
 from ...application.dto import (
     ApproveActionCommand,
@@ -18,6 +19,15 @@ from .schemas import Approval, Body, BusinessImport, NewProfile, PolicyChange
 def build_router(container, session_dep) -> APIRouter:
     router = APIRouter()
     base = "/api/workspace/{profile}"
+
+    @router.get("/api/health/live")
+    def health_live():
+        return container.liveness()
+
+    @router.get("/api/health/ready")
+    def health_ready():
+        ready, payload = container.readiness()
+        return JSONResponse(status_code=200 if ready else 503, content=payload)
 
     @router.get("/api/health")
     def health():
