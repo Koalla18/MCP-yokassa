@@ -32,6 +32,33 @@ def server(path):
             srv.should_exit=True
             thread.join(5)
 
+def import_business_profile(page):
+    page.get_by_role("navigation").get_by_role("button",name="Интеграции").click()
+    page.get_by_role("button",name="Создать профиль",exact=True).click()
+    page.get_by_label("Название профиля").fill("Контрольная мастерская")
+    page.get_by_label("Идентификатор профиля").fill("csv-workshop")
+    page.get_by_label("Тип бизнеса").select_option("workshop")
+    page.get_by_role("button",name="Создать и открыть").click()
+    expect(page.get_by_role("combobox",name="Бизнес-профиль",exact=True)).to_have_value("csv-workshop")
+    source = ("номер;Название;stage;Согласованная сумма;currency;due_at;revision;comment\n"
+              "EX-555;Заказ с CSV;full;6900,12;RUB;2026-12-01T12:00:00Z;1;excluded-source-column")
+    page.locator('input[type="file"]').set_input_files(
+        {"name":"orders.csv","mimeType":"text/csv","buffer":source.encode()})
+    page.get_by_role("combobox",name="Идентификатор заказа").select_option(label="номер")
+    page.get_by_label("Единицы суммы").select_option("major")
+    page.get_by_role("button",name="Проверить импорт").click()
+    expect(page.get_by_role("dialog")).to_contain_text(re.compile(r"6\s*900,12"))
+    with page.expect_request(lambda request: request.url.endswith("/import") and request.method=="POST") as request:
+        page.get_by_role("button",name="Импортировать 1 строк").click()
+    assert "excluded-source-column" not in request.value.post_data
+    expect(page.get_by_text("Обязательства импортированы",exact=True)).to_be_visible()
+    page.get_by_role("navigation").get_by_role("button",name="Обязательства").click()
+    expect(page.get_by_role("button",name="Заказ с CSV")).to_be_visible()
+    page.get_by_role("combobox",name="Бизнес-профиль",exact=True).select_option("studio")
+    page.get_by_role("navigation").get_by_role("button",name="Обязательства").click()
+    page.get_by_role("textbox",name="Поиск обязательств").fill("EX-555")
+    expect(page.get_by_text("Обязательств по запросу нет.")).to_be_visible()
+
 def check(url, output, channel):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel=channel)
@@ -65,8 +92,9 @@ def check(url, output, channel):
         page.get_by_role("navigation").get_by_role("button",name="Обзор").click()
         metric = page.get_by_role("button",name=re.compile("Оплачено после действий"))
         expect(metric).to_contain_text(re.compile(r"6\s*900"))
-        page.get_by_label("Бизнес-профиль").select_option("workshop")
+        page.get_by_role("combobox",name="Бизнес-профиль",exact=True).select_option("workshop")
         expect(metric).to_contain_text(re.compile(r"\b0\s*₽"))
+        import_business_profile(page)
         page.set_viewport_size({"width":390,"height":844})
         page.get_by_role("button",name="Меню").click()
         page.get_by_role("navigation").get_by_role("button",name="Обязательства").click()
@@ -82,4 +110,4 @@ if __name__ == "__main__":
     args=parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp,server(Path(tmp)/"desk.sqlite") as url:
         check(url,args.screenshot,args.channel)
-    print("Browser journey passed: scan, investigation, approval, synthetic buyer, independent verification, profiles and mobile layout.")
+    print("Browser journey passed: stage comparison, scan, investigation, approval, synthetic buyer, independent verification, CSV onboarding, profile isolation and mobile layout.")
