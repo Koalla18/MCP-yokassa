@@ -11,8 +11,8 @@ class FixturePaymentGateway:
 
     mode = "FIXTURE"
 
-    def __init__(self, db_path: str):
-        self.path = str(db_path)
+    def __init__(self, db_or_uow):
+        self.path = str(db_or_uow.path if hasattr(db_or_uow, "path") else db_or_uow)
 
     def writes_enabled(self) -> bool:
         return True

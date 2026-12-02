@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.app.domain import reconcile
-from backend.app.sample_data import dataset
+from backend.app.infrastructure.fixture.sample_data import dataset
 from evaluations.open_regression import run
 
 

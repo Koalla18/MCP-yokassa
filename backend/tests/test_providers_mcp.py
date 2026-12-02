@@ -4,8 +4,12 @@ import json
 from types import SimpleNamespace as NS
 
 import pytest
-from backend.app.providers.mcp_gateway import (
-    ClaimedPayment, ExecutionUncertain, Gateway, GatewayError, yookassa_session,
+from backend.app.domain.models import ClaimedPayment
+from backend.app.infrastructure.yookassa.mcp_client import (
+    ExecutionUncertain,
+    Gateway,
+    GatewayError,
+    yookassa_session,
 )
 
 START, END = "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"

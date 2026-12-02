@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import threading
 
 from ...application.ports import ModelError
 from ..persistence.sqlite import connect_sqlite, ensure_private_file
@@ -23,20 +24,24 @@ class SqliteBudgetLedger:
         self.limit = limit
         self.currency = currency
         self._initialized = False
+        self._init_lock = threading.Lock()
 
     def _ensure_ready(self) -> None:
         if self._initialized and self.path.exists():
             return
-        ensure_private_file(self.path)
-        db = connect_sqlite(self.path)
-        try:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS ai_spend (allocation TEXT PRIMARY KEY, used INTEGER NOT NULL)")
-            db.commit()
-            self._initialized = True
-        finally:
-            db.close()
+        with self._init_lock:
+            if self._initialized and self.path.exists():
+                return
+            ensure_private_file(self.path)
+            db = connect_sqlite(self.path)
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS ai_spend (allocation TEXT PRIMARY KEY, used INTEGER NOT NULL)")
+                db.commit()
+                self._initialized = True
+            finally:
+                db.close()
 
     def debit(self, amount: int) -> None:
         if type(amount) is not int or amount <= 0:

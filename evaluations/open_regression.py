@@ -7,7 +7,7 @@ import random
 from time import perf_counter
 
 from backend.app.domain import reconcile
-from backend.app.sample_data import dataset
+from backend.app.infrastructure.fixture.sample_data import dataset
 
 
 def card(number: int, rng: random.Random):

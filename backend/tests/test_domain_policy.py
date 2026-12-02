@@ -17,7 +17,7 @@ from backend.app.domain import (
     reconcile_snapshot,
     verify_observed_payment,
 )
-from backend.app.sample_data import dataset
+from backend.app.infrastructure.fixture.sample_data import dataset
 
 
 def test_money_rejects_floats_negatives_and_currency_mixing():

@@ -1,4 +1,5 @@
 """Timeweb AI Gateway wire contract, opt-in and native currency across the operator API."""
+
 import json
 import sqlite3
 
@@ -6,9 +7,12 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from backend.app.application.ports import ModelError
+from backend.app.infrastructure.clock import SystemClock
+from backend.app.infrastructure.llm.budget import SqliteBudgetLedger
+from backend.app.infrastructure.llm.providers import authorized_model
+from backend.app.infrastructure.persistence.sqlite import sqlite_transaction as transaction
 from backend.app.main import create_app
-from backend.app.providers.model import BudgetLedger, ModelError, authorized_model
-from backend.app.storage import transaction, utcnow
 
 MODEL = "deepseek/deepseek-flash"  # An example of a namespaced ID supplied by the operator.
 ROOT = "/api/workspace/studio"
@@ -28,14 +32,20 @@ def config(tmp_path, monkeypatch):
     }
     for name, value in settings.items():
         monkeypatch.setenv(name, value)
-    for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "PAYMENTOPS_AI_LIMIT_MICROUSD",
-                 "PAYMENTOPS_AI_INPUT_RUB_PER_MTOK", "PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK"):
+    for name in (
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "PAYMENTOPS_AI_LIMIT_MICROUSD",
+        "PAYMENTOPS_AI_INPUT_RUB_PER_MTOK",
+        "PAYMENTOPS_AI_OUTPUT_RUB_PER_MTOK",
+    ):
         monkeypatch.delenv(name, raising=False)
     return settings
 
 
 def test_timeweb_tool_round_trip_and_mixed_currency_history(config, tmp_path):
     provider = authorized_model()
+    assert provider is not None
     path = tmp_path / "desk.sqlite"
     seen = []
 
@@ -49,13 +59,31 @@ def test_timeweb_tool_round_trip_and_mixed_currency_history(config, tmp_path):
         turns = body["messages"]
         seen.append(turns[-1]["role"])
         if turns[-1]["role"] == "user":
-            name, args = "read_coverage", {}
+            name, args = "get_snapshot_coverage", {}
         else:
-            name, args = "propose_resolution", {"incident_type": "unpaid", "action": "request_clarification",
-                "amount_minor": None, "evidence": [], "missing": ["manager_approval"]}
-        return httpx.Response(200, json={"model": MODEL, "choices": [{"message": {"tool_calls": [
-            {"type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}],
-            "usage": {"prompt_tokens": 1000, "completion_tokens": 100}})
+            name, args = "propose_resolution", {
+                "incident_type": "unpaid",
+                "action": "request_clarification",
+                "amount_minor": None,
+                "evidence": [],
+                "missing": ["manager_approval"],
+            }
+        return httpx.Response(
+            200,
+            json={
+                "model": MODEL,
+                "choices": [
+                    {
+                        "message": {
+                            "tool_calls": [
+                                {"type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                            ]
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 100},
+            },
+        )
 
     provider._transport = httpx.MockTransport(respond)
     with TestClient(create_app(path, model=provider, monitoring=False), base_url="http://localhost") as client:
@@ -65,8 +93,10 @@ def test_timeweb_tool_round_trip_and_mixed_currency_history(config, tmp_path):
         client.headers["X-CSRF-Token"] = initial["csrf_token"]
         with transaction(path, write=True) as db:
             legacy = {"usage": {"estimated_microusd": 99, "calls": 1}}
-            db.execute("INSERT INTO investigations(profile, case_id, at, result) VALUES(?,?,?,?)",
-                       ("studio", "previous", utcnow(), json.dumps(legacy)))
+            db.execute(
+                "INSERT INTO investigations(profile, case_id, at, result) VALUES(?,?,?,?)",
+                ("studio", "previous", SystemClock().utc_iso(), json.dumps(legacy)),
+            )
         result = client.post(PATH, json={}).json()
         latest = result["investigations"][0]
         assert latest["failure"] is None and seen == ["user", "tool"]
@@ -76,21 +106,27 @@ def test_timeweb_tool_round_trip_and_mixed_currency_history(config, tmp_path):
         assert result["actions"] == []
     with sqlite3.connect(config["PAYMENTOPS_AI_LEDGER"]) as db:
         assert db.execute("SELECT allocation,used FROM ai_spend").fetchall() == [("RUB:pilot", 113400)]
-    BudgetLedger(config["PAYMENTOPS_AI_LEDGER"], "pilot", 1).debit(1)
+    SqliteBudgetLedger(config["PAYMENTOPS_AI_LEDGER"], "pilot", 1).debit(1)
 
 
-def test_timeweb_missing_tool_call_retains_ruble_reserve(config, tmp_path):
+def test_timeweb_missing_tool_call_retains_ruble_reserve(config, tmp_path, monkeypatch):
+    # Request-bound reserve for this small payload is ~0.25 RUB, so 0.40 RUB allows 1 call and blocks the 2nd.
+    monkeypatch.setenv("PAYMENTOPS_AI_LIMIT_RUB", "0.40")
     provider = authorized_model()
+    assert provider is not None
+
     def plain_text(request):
-        return httpx.Response(200, json={"model": MODEL, "choices":[{"message":{"content":"private-text"}}]})
+        return httpx.Response(200, json={"model": MODEL, "choices": [{"message": {"content": "private-text"}}]})
+
     provider._transport = httpx.MockTransport(plain_text)
-    with TestClient(create_app(tmp_path/"test.sqlite", model=provider, monitoring=False), base_url="http://localhost") as client:
+    with TestClient(create_app(tmp_path / "test.sqlite", model=provider, monitoring=False), base_url="http://localhost") as client:
         client.headers["X-CSRF-Token"] = client.get(ROOT).json()["csrf_token"]
         state = client.post(PATH, json={}).json()
         inv = state["investigations"][0]
         assert inv["failure"] == "model_response_unavailable" and "private-text" not in json.dumps(state)
         assert inv["investigation"]["proposed_action"] == "request_clarification"
         assert state["metrics"]["model_cost_by_currency"] == {"RUB": None}
+        assert provider.ledger.spent() > 0
         assert client.post(PATH, json={}).json()["investigations"][0]["failure"] == "budget_exhausted"
 
 
