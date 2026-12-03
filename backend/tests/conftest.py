@@ -1,14 +1,15 @@
 """Shared pytest fixtures for isolated real PostgreSQL integration & infrastructure tests."""
 
 import os
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.infrastructure.config import normalize_database_url
 from backend.app.infrastructure.persistence.database import create_pg_engine, run_migrations
-
-DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://paymentops:paymentops@127.0.0.1:54329/paymentops_test"
 
 TRUNCATE_ALL_SQL = text(
     """TRUNCATE TABLE
@@ -28,25 +29,50 @@ TRUNCATE_ALL_SQL = text(
 
 
 def _resolve_test_db_url() -> str:
-    raw = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL") or DEFAULT_TEST_DATABASE_URL
+    raw = os.environ.get("TEST_DATABASE_URL")
+    if not raw:
+        raise pytest.UsageError("Set TEST_DATABASE_URL for PostgreSQL tests, or run pytest -m 'not postgres'.")
     return normalize_database_url(raw)
 
 
 @pytest.fixture(scope="session")
 def pg_engine_session():
-    url = _resolve_test_db_url()
-    engine = create_pg_engine(url, pool_size=8, max_overflow=16)
+    # Only the database successfully created by this session may be migrated or truncated.
     try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except Exception as exc:
-        engine.dispose()
-        pytest.skip(f"PostgreSQL test database unavailable ({url}): {type(exc).__name__}")
-    run_migrations(url)
+        admin_url = make_url(_resolve_test_db_url())
+    except (ValueError, SQLAlchemyError):
+        raise pytest.UsageError("Invalid PostgreSQL TEST_DATABASE_URL.") from None
+    if {"dbname", "service"} & admin_url.query.keys():
+        raise pytest.UsageError("Specify the test database in the URL path.")
+    name = f"paymentops_test_{uuid4().hex}"
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
-        yield url, engine
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f'CREATE DATABASE "{name}" TEMPLATE template0')
+    except SQLAlchemyError as error:
+        admin.dispose()
+        pytest.fail(
+            f"Cannot create an isolated test database ({type(error).__name__}). Check TEST_DATABASE_URL and CREATEDB.",
+            pytrace=False,
+        )
+
+    try:
+        url = admin_url.set(database=name).render_as_string(hide_password=False)
+        engine = create_pg_engine(url, pool_size=8, max_overflow=16)
+        try:
+            with engine.connect() as conn:
+                if conn.scalar(text("SELECT current_database()")) != name:
+                    pytest.fail("Test connection did not reach the new database.", pytrace=False)
+            run_migrations(url)
+            yield url, engine
+        finally:
+            engine.dispose()
     finally:
-        engine.dispose()
+        try:
+            with admin.connect() as conn:
+                conn.exec_driver_sql(f'DROP DATABASE "{name}" WITH (FORCE)')
+        finally:
+            admin.dispose()
 
 
 @pytest.fixture

@@ -71,7 +71,7 @@
 - **Линтинг и тесты**:
   - `make lint` (`ruff check backend/ scripts/ evaluations/`)
   - `make test-unit` (`pytest -q -m "not postgres" backend/tests`)
-  - `make test-backend` (`TEST_DATABASE_URL=... pytest -q backend/tests`)
+  - `make test-backend` (`TEST_DATABASE_URL=... pytest -q backend/tests`, тестовая роль с `CREATEDB` создаёт отдельную временную БД)
   - `make test-frontend` (`npm --prefix frontend test && npm --prefix frontend run build`)
   - `python -m evaluations.open_regression --seed 42`
 - **Git и ветки**:

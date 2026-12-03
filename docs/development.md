@@ -66,7 +66,7 @@ npm --prefix frontend run dev
    - [`test_agent_engine.py`](../backend/tests/test_agent_engine.py), [`test_evaluation_blind.py`](../backend/tests/test_evaluation_blind.py) — единый `AgentOrchestrator`, read-only инструменты, валидатор и бенчмарк-харнесс;
    - [`test_providers_mcp.py`](../backend/tests/test_providers_mcp.py) — контракт официального MCP Python SDK (in-memory сервер и моки).
 2. **Интеграционный контур с реальным PostgreSQL 17 (`TEST_DATABASE_URL=... pytest backend/tests`)**:
-   - Фикстуры в [`backend/tests/conftest.py`](../backend/tests/conftest.py) накатывают реальные Alembic-миграции один раз на сессию и очищают таблицы через `TRUNCATE ... CASCADE` перед каждым тестом.
+   - Фикстуры в [`backend/tests/conftest.py`](../backend/tests/conftest.py) используют `TEST_DATABASE_URL` для создания отдельной базы со случайным именем. Тестовой роли требуется `CREATEDB`. Миграции и очистка таблиц выполняются в этой временной базе. После прогона pytest удаляет её.
    - Проверяются конкурентные гонки (`8` параллельных исполнителей -> `1` платёж), `uncertain`-восстановление после рестарта, `PostgresBudgetLedger`, конкурентные advisory-lock миграции, скрипт миграции SQLite -> PostgreSQL, Headless CLI и HTTP API.
 3. **Открытая регрессия K1–K10**:
    - `python -m evaluations.open_regression --seed 42`

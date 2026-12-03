@@ -53,7 +53,7 @@ format: ## Format Python code with Ruff
 test-unit: ## Run fast unit, architecture, agent, and pure-port Application tests (no PostgreSQL required)
 	$(PYTHON) -m pytest -q -m "not postgres" backend/tests
 
-test-backend: ## Run full backend test suite including PostgreSQL integration tests (requires TEST_DATABASE_URL/DATABASE_URL)
+test-backend: ## Run full backend test suite including PostgreSQL integration tests (requires TEST_DATABASE_URL and a test role with CREATEDB)
 	$(PYTHON) -m pytest -q backend/tests
 
 test-frontend: ## Run frontend tests and production TypeScript+Vite build check

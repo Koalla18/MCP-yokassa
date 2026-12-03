@@ -158,7 +158,7 @@ python -m evaluations.score /tmp/eval.json --open
 ```sh
 make lint            # Ruff lint (backend/, scripts/, evaluations/)
 make test-unit       # Быстрые unit-, AST-, Agent- и pure-port Application-тесты без PostgreSQL
-make test-backend    # Полный backend-набор (138 тестов, включая PostgreSQL 17 и Alembic)
+make test-backend    # Полный backend-набор на PostgreSQL 17. Укажите TEST_DATABASE_URL тестовой роли с CREATEDB
 make test-frontend   # 12 тестов frontend + проверка сборки TypeScript & Vite
 make test            # Полный прогон lint + backend + frontend + K1–K10
 ```
