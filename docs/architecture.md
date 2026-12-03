@@ -103,3 +103,5 @@ flowchart LR
 ```
 
 Подробности схемы БД описаны в [database.md](database.md), контейнеризации и Caddy — в [deployment.md](deployment.md), контрактов API — в [contracts.md](contracts.md).
+
+При переносе из SQLite реестр и бюджет получают раздельные контрольные суммы. Импортёр фиксирует их в PostgreSQL вместе с данными одной транзакцией. [Перенос из SQLite](database.md#перенос-данных-из-legacy-sqlite-опционально)

@@ -4,7 +4,7 @@
 
 Весь код SQLAlchemy/Psycopg/Alembic строго изолирован в слое `Infrastructure` ([`backend/app/infrastructure/persistence/`](../backend/app/infrastructure/persistence/orm.py) и [`backend/app/infrastructure/llm/budget.py`](../backend/app/infrastructure/llm/budget.py)). Слои `Domain`, `Application` и `Presentation` не имеют зависимостей от БД — это проверяется AST-тестами в [`test_architecture.py`](../backend/tests/test_architecture.py).
 
-## Схема таблиц (ревизия `0001_initial_pg`)
+## Схема таблиц (ревизия `0002_legacy_imports`)
 
 Вместо хранения состояния в одном монолитном JSON-блобе данные нормализованы в **11 прикладных таблиц** (+ системная `alembic_version`) с точечным использованием `JSONB` там, где структура вариативна (дополнительные метаданные среза, структурированный вывод агента, телеметрия вызовов):
 
@@ -21,6 +21,8 @@
 | `investigations` | Сохранённые результаты расследований `AgentOrchestrator` (`fingerprint`, `result_json` `JSONB`, телеметрия токенов и стоимости). | `PRIMARY KEY (id)`, `FK -> workspaces ON DELETE CASCADE`, индекс `(profile, case_id, fingerprint)` |
 | `operator_sessions` | Хешированные cookie-сессии оператора (`token_digest`) и токены `csrf_token` с `expires_at`. | `PRIMARY KEY (token_digest)`, индекс `(expires_at)` |
 | `llm_budget_allocations` | Транзакционный бюджетный регистр платных вызовов LLM (`allocation`, `currency`, `limit_micro`, `spent_micro`, `reserved_micro`). | `PRIMARY KEY (allocation)`, `CHECK (limit_micro >= 0 AND spent_micro >= 0 AND reserved_micro >= 0)` |
+
+Записи `legacy_imports(kind, digest)` отмечают завершённый перенос рабочего реестра или бюджета. Составной первичный ключ сохраняется в той же транзакции, что и перенесённые данные.
 
 ### Связи таблиц
 
@@ -109,10 +111,14 @@ docker compose start backend
 Если у вас сохранилась старая локальная база SQLite от предыдущей итерации, используйте неразрушающий скрипт [`scripts/migrate_sqlite_to_postgres.py`](../scripts/migrate_sqlite_to_postgres.py):
 
 ```sh
-python scripts/migrate_sqlite_to_postgres.py \
+python -m scripts.migrate_sqlite_to_postgres \
   --sqlite /path/to/old-desk.sqlite \
   --database-url "$DATABASE_URL" \
   --budget-sqlite /path/to/old-model-budget.sqlite
 ```
 
-Скрипт открывает исходный SQLite строго в режиме только чтения (`mode=ro`), применяет миграции PostgreSQL и переносит профили, действия, фикстурные платежи, аудит, расследования, сессии и записи бюджета без изменения или удаления исходного файла.
+Запускайте команду из корня репозитория. Перед переключением приложения остановите запись в старую систему. Скрипт читает согласованный снимок SQLite и переносит обязательства, платежи, настройки политики, действия, аудит и расследования. Для переноса учёта расходов модели укажите файл бюджета. После переключения оператор входит заново.
+
+Импортируйте в пустую PostgreSQL или в базу с исходными стартовыми профилями того же магазина и режима. Скрипт проверяет содержимое стартового профиля до замены и переносит режим, версию и лимит из SQLite. Конфликт с действующим профилем или бюджетом отменяет всю транзакцию. Если прежняя версия скрипта уже записала данные, повторите перенос в новую базу из исходной SQLite и сверьте результат перед переключением.
+
+Повтор команды с тем же снимком возвращает нулевые счётчики уже перенесённых записей. Файл бюджета можно добавить вторым запуском. Параллельные запуски используют общую блокировку. Для проверки сравните лимиты обоих профилей и количество записей аудита и расследований с исходной базой.

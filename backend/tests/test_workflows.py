@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from backend.app.application.ports import ModelTurn
 from backend.app.infrastructure.fixture.fixture_gateway import FixturePaymentGateway
+from backend.app.infrastructure.persistence.database import get_head_revision
 from backend.app.infrastructure.persistence.repositories import PostgresUnitOfWorkFactory
 from backend.app.main import create_app
 
@@ -270,11 +271,11 @@ def test_health_liveness_and_readiness_endpoints(pg_database_url):
         body = ready.json()
         assert body["status"] == "ready"
         assert body["database"] == "ok"
-        assert body["alembic_revision"] == "0001_initial_pg"
+        assert body["alembic_revision"] == get_head_revision()
 
         legacy = c.get("/api/health")
         assert legacy.status_code == 200
-        assert legacy.json()["alembic_revision"] == "0001_initial_pg"
+        assert legacy.json()["alembic_revision"] == get_head_revision()
 
 
 def test_https_cookie_secure_flag_origin_downgrade_and_trusted_host(pg_database_url):

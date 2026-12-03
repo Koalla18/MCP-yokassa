@@ -53,6 +53,8 @@
 5. При сбое или `uncertain` **запрещено** автоматически повторять `create_payment`. Разрешение выполняется только через независимое чтение (`VerifyActionUseCase`).
 6. Тесты PostgreSQL должны быть помечены `@pytest.mark.postgres` (или использовать фикстуры `pg_database_url` / `pg_engine` из [`conftest.py`](backend/tests/conftest.py)), чтобы быстрый контур `pytest -m "not postgres"` оставался независимым от СУБД.
 
+7. Для изменений импортёра проверяй перенос лимита поверх стартового профиля, одновременный повтор, конфликт с данными оператора и откат транзакции. Проверки находятся в [test_infrastructure.py](backend/tests/test_infrastructure.py).
+
 ## 5. Agent Rules
 
 1. **Единый движок**: production (`InvestigateIncidentUseCase`, HTTP, CLI) и слепая оценка ([`evaluations/blind.py`](evaluations/blind.py)) обязаны использовать общий [`AgentOrchestrator`](backend/app/application/agent/orchestrator.py).

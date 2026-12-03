@@ -23,6 +23,7 @@ TRUNCATE_ALL_SQL = text(
         investigations,
         operator_sessions,
         llm_budget_allocations,
+        legacy_imports,
         workspaces
        RESTART IDENTITY CASCADE"""
 )

@@ -67,6 +67,25 @@ def _parse_allowed_hosts(app_domain: str, extra: str) -> tuple[str, ...]:
     return tuple(hosts)
 
 
+def initial_shop_snapshot(profile: str, shop_id: str, history_start: str, as_of: str) -> dict:
+    return {
+        "profile": profile,
+        "merchant_id": shop_id,
+        "as_of": as_of,
+        "mode": "LIVE MCP",
+        "coverage": {
+            "business_complete": True,
+            "payments_complete": False,
+            "refunds_complete": False,
+        },
+        "obligations": [],
+        "payments": [],
+        "refunds": [],
+        "tools": [],
+        "history_start": history_start,
+    }
+
+
 @dataclass(frozen=True)
 class TestShopSettings:
     __test__ = False
@@ -79,22 +98,7 @@ class TestShopSettings:
     writes_enabled: bool = False
 
     def seed(self, profile: str, as_of: str) -> dict:
-        return {
-            "profile": profile,
-            "merchant_id": self.shop_id,
-            "as_of": as_of,
-            "mode": "LIVE MCP",
-            "coverage": {
-                "business_complete": True,
-                "payments_complete": False,
-                "refunds_complete": False,
-            },
-            "obligations": [],
-            "payments": [],
-            "refunds": [],
-            "tools": [],
-            "history_start": self.history_start,
-        }
+        return initial_shop_snapshot(profile, self.shop_id, self.history_start, as_of)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "TestShopSettings | None":

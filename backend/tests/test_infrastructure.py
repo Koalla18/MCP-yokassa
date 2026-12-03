@@ -395,9 +395,8 @@ def test_postgres_advisory_locked_migrations_are_idempotent_under_concurrency(pg
     assert verify_schema_current(pg_engine) == head
 
 
-@pytest.mark.infrastructure
-@pytest.mark.postgres
-def test_sqlite_to_postgres_migration_script_is_non_destructive(tmp_path, pg_database_url, pg_engine):
+@pytest.fixture
+def legacy_files(tmp_path):
     legacy_db = tmp_path / "legacy.sqlite"
     budget_db = tmp_path / "legacy-budget.sqlite"
     src_data = dataset("studio")
@@ -431,7 +430,14 @@ def test_sqlite_to_postgres_migration_script_is_non_destructive(tmp_path, pg_dat
             );
             """
         )
-        db.execute("INSERT INTO workspaces(profile, source) VALUES (?, ?)", ("studio", json.dumps(src_data)))
+        db.execute(
+            "INSERT INTO workspaces(profile, source, mode, limit_minor, version) VALUES (?, ?, ?, ?, ?)",
+            ("studio", json.dumps(src_data), "monitor", 12345, 3),
+        )
+        db.executemany(
+            "INSERT INTO investigations(profile,case_id,at,result) VALUES(?,?,?,?)",
+            [("studio", "case-1", "2026-12-02T09:00:00Z", '{"mode":"RULES"}')] * 2,
+        )
         db.execute(
             "INSERT INTO activity(profile, at, kind, message, subject) VALUES (?,?,?,?,?)",
             ("studio", "2026-12-02T09:00:00Z", "import", "Legacy audit row", None),
@@ -442,18 +448,90 @@ def test_sqlite_to_postgres_migration_script_is_non_destructive(tmp_path, pg_dat
         db.execute("INSERT INTO ai_spend VALUES ('RUB:pilot', 12345)")
         db.commit()
 
-    stats = migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db)
-    assert stats["workspaces"] == 1
-    assert stats["audits"] == 1
-    assert stats["budgets"] == 1
-    assert legacy_db.is_file()  # Source SQLite file untouched
+    return legacy_db, budget_db
 
+
+@pytest.mark.infrastructure
+@pytest.mark.postgres
+@pytest.mark.parametrize("seeded", [False, True])
+def test_import_preserves_policy_and_distinct_history_on_concurrent_retry(legacy_files, pg_database_url, pg_engine, seeded):
+    legacy_db, budget_db = legacy_files
+    if seeded:
+        seed_workspaces(pg_engine, {"studio": "Студия"}, dataset)
+    before = legacy_db.read_bytes()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: migrate_sqlite_to_postgres(legacy_db, pg_database_url), range(2)))
+    assert sorted(result["workspaces"] for result in results) == [0, 1]
+    assert sum(result["audits"] for result in results) == 1
+    assert sum(result["investigations"] for result in results) == 2
+    assert legacy_db.read_bytes() == before
+    with pg_engine.begin() as conn:
+        policy = conn.execute(text("SELECT policy_mode, policy_limit_minor, policy_version FROM workspaces")).one()
+        assert tuple(policy) == ("monitor", 12345, 3)
+        assert conn.scalar(text("SELECT count(*) FROM obligations WHERE profile='studio'")) == 10
+        assert conn.scalar(text("SELECT count(*) FROM investigations")) == 2
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE message='Legacy audit row'")) == 1
+        conn.execute(text("UPDATE workspaces SET policy_limit_minor=777"))
+
+    stats = migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db)
+    assert stats["budgets"] == 1 and sum(stats.values()) == 1
+    assert not any(migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db).values())
     with pg_engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM obligations WHERE profile='studio'")).scalar() == 10
-        assert (
-            conn.execute(text("SELECT used_micro FROM llm_budget_allocations WHERE allocation='RUB:pilot'")).scalar()
-            == 12345
-        )
+        assert conn.scalar(text("SELECT policy_limit_minor FROM workspaces")) == 777
+        assert conn.scalar(text("SELECT used_micro FROM llm_budget_allocations WHERE allocation='RUB:pilot'")) == 12345
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("change", [
+    "UPDATE workspaces SET policy_limit_minor=111",
+    "UPDATE obligations SET title='Edited by operator'",
+])
+def test_import_refuses_existing_operator_data(legacy_files, pg_database_url, pg_engine, change):
+    legacy_db, budget_db = legacy_files
+    seed_workspaces(pg_engine, {"studio": "Студия"}, dataset)
+    with pg_engine.begin() as conn:
+        conn.execute(text(change))
+    with pytest.raises(ValueError, match="already contains data"):
+        migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db)
+    with pg_engine.connect() as conn:
+        for table in ("legacy_imports", "investigations", "llm_budget_allocations"):
+            assert conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+        assert conn.scalar(text("SELECT count(*) FROM audit_events")) == 1
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("same_shop", [True, False])
+def test_import_matches_an_unused_live_seed_to_its_shop(legacy_files, pg_database_url, pg_engine, same_shop):
+    legacy_db, _ = legacy_files
+    settings = _shop_settings()
+    seed = settings.seed("studio", "2026-12-02T10:00:00Z")
+    seed_workspaces(pg_engine, {"studio": "Studio"}, lambda _: seed)
+    source = settings.seed("studio", "2026-12-01T10:00:00Z")
+    if not same_shop:
+        source["merchant_id"] = "different-fixture-shop"
+    with sqlite3.connect(legacy_db) as db:
+        db.execute("UPDATE workspaces SET source=?", (json.dumps(source),))
+    if same_shop:
+        assert migrate_sqlite_to_postgres(legacy_db, pg_database_url)["workspaces"] == 1
+    else:
+        with pytest.raises(ValueError, match="already contains data"):
+            migrate_sqlite_to_postgres(legacy_db, pg_database_url)
+    with pg_engine.connect() as conn:
+        assert conn.scalar(text("SELECT merchant_id FROM workspaces")) == settings.shop_id
+        assert conn.scalar(text("SELECT policy_limit_minor FROM workspaces")) == (12345 if same_shop else 5_000_000)
+
+
+@pytest.mark.postgres
+def test_budget_conflict_rolls_back_workspace_import(legacy_files, pg_database_url, pg_engine):
+    legacy_db, budget_db = legacy_files
+    with pg_engine.begin() as conn:
+        conn.execute(text("INSERT INTO llm_budget_allocations VALUES ('RUB:pilot','RUB',888,now())"))
+    with pytest.raises(ValueError, match="budget allocation"):
+        migrate_sqlite_to_postgres(legacy_db, pg_database_url, budget_sqlite_path=budget_db)
+    with pg_engine.connect() as conn:
+        for table in ("legacy_imports", "workspaces", "audit_events", "investigations"):
+            assert conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+        assert conn.scalar(text("SELECT used_micro FROM llm_budget_allocations")) == 888
 
 
 @pytest.mark.unit

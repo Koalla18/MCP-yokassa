@@ -16,7 +16,7 @@
 
 | Компонент | Статус | Подтверждение |
 | --- | --- | --- |
-| Локальный режим `FIXTURE` + правила `RULES` | Готов и проверен | 138 backend-тестов, 12 frontend-тестов, K1–K10 (10/10) |
+| Локальный режим `FIXTURE` + правила `RULES` | Готов и проверен | 147 backend-тестов, 12 frontend-тестов, K1–K10 (10/10) |
 | PostgreSQL 17 + SQLAlchemy 2.x + Psycopg 3 + Alembic | Готов и проверен | Реальный `postgres:17.5-alpine`, advisory-lock миграции, конкурентные гонки |
 | Docker Compose + Caddy 2.9 reverse proxy | Готов и проверен | Полный E2E через `http://localhost:8080`, сохранение после рестарта, CLI |
 | Официальный MCP ЮKassa (`LIVE_TEST`) | Клиент и защита готовы; **живой магазин не проверялся** | Проверен на in-memory MCP SDK сервере и моках; нужен токен и `shopId` владельца |
@@ -124,7 +124,7 @@ make seed                                 # Проверить/инициали�
 make migration MSG="add_example_column"   # Создать новую ревизию Alembic локально
 ```
 
-Схема таблиц, блокировки конкурентности, backup/restore и неразрушающий перенос данных из legacy SQLite (`scripts/migrate_sqlite_to_postgres.py`) описаны в [docs/database.md](docs/database.md).
+Схема таблиц, блокировки конкурентности, backup/restore и неразрушающий перенос данных из legacy SQLite с сохранением лимитов и защитой от повторной записи истории описаны в [docs/database.md](docs/database.md).
 
 ## Headless CLI (без FastAPI и браузера)
 
