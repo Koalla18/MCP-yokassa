@@ -61,7 +61,7 @@ def create_pg_engine(database_url: str, *, pool_size: int = 10, max_overflow: in
 def _alembic_config(database_url: str) -> Config:
     cfg = Config(str(ALEMBIC_INI_PATH)) if ALEMBIC_INI_PATH.is_file() else Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
-    cfg.set_main_option("sqlalchemy.url", normalize_database_url(database_url))
+    cfg.attributes["database_url"] = normalize_database_url(database_url)
     return cfg
 
 

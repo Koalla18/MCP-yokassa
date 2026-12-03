@@ -16,7 +16,7 @@ target_metadata = Base.metadata
 
 
 def _configured_url() -> str:
-    explicit = config.get_main_option("sqlalchemy.url")
+    explicit = config.attributes.get("database_url") or config.get_main_option("sqlalchemy.url")
     if explicit:
         return explicit
     return resolve_database_url()

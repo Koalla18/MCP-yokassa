@@ -6,7 +6,8 @@ from decimal import Decimal
 import os
 from pathlib import Path
 import re
-from urllib.parse import quote_plus
+
+from sqlalchemy import URL
 
 from ..application.ports import ModelError
 
@@ -45,12 +46,14 @@ def resolve_database_url(
     if raw:
         return normalize_database_url(raw)
     if any(source.get(k) for k in ("POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD")):
-        user = quote_plus(source.get("POSTGRES_USER", "paymentops"))
-        password = quote_plus(source.get("POSTGRES_PASSWORD", "paymentops"))
-        host = source.get("POSTGRES_HOST", "127.0.0.1")
-        port = source.get("POSTGRES_PORT", "5432")
-        database = quote_plus(source.get("POSTGRES_DB", "paymentops"))
-        return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{database}"
+        return URL.create(
+            "postgresql+psycopg",
+            username=source.get("POSTGRES_USER", "paymentops"),
+            password=source.get("POSTGRES_PASSWORD", "paymentops"),
+            host=source.get("POSTGRES_HOST", "127.0.0.1"),
+            port=int(source.get("POSTGRES_PORT", "5432")),
+            database=source.get("POSTGRES_DB", "paymentops"),
+        ).render_as_string(hide_password=False)
     return DEFAULT_LOCAL_DATABASE_URL
 
 
