@@ -42,8 +42,8 @@ class ApproveRecoveryAction:
 
         try:
             with self._uow.begin(write=True) as uow:
-                expire_stale_actions(uow, cmd.profile, self._clock)
                 ws = uow.workspaces.get(cmd.profile)
+                expire_stale_actions(uow, cmd.profile, self._clock)
                 latest_inv = None
                 if self._model_tag:
                     reconciled = reconcile_snapshot(ws.source)

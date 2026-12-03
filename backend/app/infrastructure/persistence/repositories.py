@@ -178,7 +178,8 @@ class PostgresWorkspaceRepository:
     def _load_row(self, profile: str) -> WorkspaceModel:
         stmt = select(WorkspaceModel).where(WorkspaceModel.profile == profile)
         if self._write:
-            stmt = stmt.with_for_update()
+            # Workspace updates preserve the primary key. Allow FK checks for audit rows.
+            stmt = stmt.with_for_update(key_share=True)
         row = self._session.execute(stmt).scalar_one_or_none()
         if row is None:
             raise NotFoundError("Профиль не найден", code="profile_not_found")
@@ -662,6 +663,8 @@ class PostgresUnitOfWorkFactory:
     def begin(self, *, write: bool = False):
         with Session(self.engine) as session:
             try:
+                if not write:
+                    session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
                 uow = PostgresUnitOfWork(
                     session,
                     self.clock,

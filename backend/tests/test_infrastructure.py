@@ -646,3 +646,16 @@ def test_multi_instance_concurrency_and_seed_idempotency(pg_database_url, pg_eng
         for inst in instances:
             inst.shutdown()
 
+
+
+@pytest.mark.postgres
+def test_workspace_read_sees_one_snapshot_across_a_concurrent_commit(pg_engine):
+    seed_workspaces(pg_engine, {"studio": "Студия"}, dataset)
+    factory = PostgresUnitOfWorkFactory(pg_engine)
+    with factory.begin(write=False) as reader:
+        before = reader.workspaces.get("studio")
+        with factory.begin(write=True) as writer:
+            writer.workspaces.update_policy("studio", "shadow", 12345)
+        assert reader.workspaces.get("studio").policy == before.policy
+    with factory.begin(write=False) as later:
+        assert later.workspaces.get("studio").policy.limit_minor == 12345

@@ -50,7 +50,6 @@ class GetBusinessOverview:
     def execute(self, profile: str, *, csrf_token: str = "") -> dict:
         # Read-only fast path: only open a write transaction if stale actions actually need expiring.
         with self._uow.begin(write=False) as uow:
-            ws = uow.workspaces.get(profile)
             actions = uow.actions.list_for_profile(profile)
             need_expire = _needs_expiration(actions, self._clock.timestamp())
 

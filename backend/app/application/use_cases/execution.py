@@ -50,6 +50,7 @@ class VerifyPayment:
             return
 
         with self._uow.begin(write=True) as uow:
+            ws = uow.workspaces.get(profile)
             current = uow.actions.get(profile, action_id)
             if current.status in ("succeeded", "canceled"):
                 return
@@ -63,7 +64,6 @@ class VerifyPayment:
                 )
                 return
 
-            ws = uow.workspaces.get(profile)
             source = ws.source
             observed_record = {
                 "profile": observed.profile,
@@ -142,6 +142,7 @@ class ExecuteRecoveryAction:
         invalid = False
         claimed_action = None
         with self._uow.begin(write=True) as uow:
+            ws = uow.workspaces.get(cmd.profile)
             expire_stale_actions(uow, cmd.profile, self._clock)
             action = uow.actions.get(cmd.profile, cmd.action_id)
             if action.principal != cmd.principal:
@@ -151,7 +152,6 @@ class ExecuteRecoveryAction:
             if action.status != "approved":
                 raise ConflictError("Срок или статус согласия не допускает исполнения", code="action_not_approved")
 
-            ws = uow.workspaces.get(cmd.profile)
             latest_inv = None
             if self._model_tag:
                 reconciled = reconcile_snapshot(ws.source)

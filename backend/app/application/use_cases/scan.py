@@ -26,8 +26,8 @@ class ScanBusinessPayments:
         if self._gateway.mode == "LIVE MCP":
             await self._gateway.refresh_history(profile)
         with self._uow.begin(write=True) as uow:
-            expire_stale_actions(uow, profile, self._clock)
             ws = uow.workspaces.get(profile)
+            expire_stale_actions(uow, profile, self._clock)
             source = ws.source
             now_iso = self._clock.utc_iso()
             # Advance observation clock on custom FIXTURE profiles so due_at transitions naturally on scan.
