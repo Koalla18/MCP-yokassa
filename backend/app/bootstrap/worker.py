@@ -45,4 +45,7 @@ class MonitoringWorker:
     async def run_forever(self) -> None:
         while True:
             await asyncio.sleep(self._interval)
-            await self.tick_once()
+            try:
+                await self.tick_once()
+            except Exception as exc:
+                log_event(logger, logging.ERROR, "monitor_tick_failed", error_type=type(exc).__name__)
