@@ -150,10 +150,11 @@ def test_legacy_flat_modules_are_completely_removed():
         "storage.py",
         "inputs.py",
         "sample_data.py",
-        "providers",
     )
     for name in obsolete:
         assert not (APP_ROOT / name).exists(), f"Legacy flat artifact still exists: backend/app/{name}"
+    # A checkout over the previous layout can retain ignored __pycache__ entries.
+    assert not _iter_python_files(APP_ROOT / "providers"), "Legacy providers still contains Python source"
 
 
 def test_importing_main_has_no_eager_app_or_database_side_effects(monkeypatch):
