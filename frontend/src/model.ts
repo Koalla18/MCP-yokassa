@@ -84,6 +84,16 @@ export interface Policy {
   version: number;
   monitor_interval_seconds: number;
 }
+export interface PolicyPreview {
+  profile: string;
+  version: number;
+  currency: string;
+  current_mode: string;
+  current_limit_minor: number;
+  current: { count: number; amount_minor: number };
+  proposed: { count: number; amount_minor: number };
+  revoked_approvals: number;
+}
 export interface Activity {
   id: string;
   at: string;

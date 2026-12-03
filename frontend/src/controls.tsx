@@ -1,4 +1,5 @@
 import { CreateProfile, ImportPanel } from "./onboarding";
+import { previewPolicy } from "./api";
 import { useState } from "react";
 import { Radio, Search, ShieldCheck } from "lucide-react";
 import { ActionRow, type Command } from "./detail";
@@ -11,6 +12,7 @@ import {
   type Case,
   type Workspace,
   type Obligation,
+  type PolicyPreview,
 } from "./model";
 
 export function Obligations({
@@ -152,7 +154,9 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
   const policy = data.policy;
   const [mode, setMode] = useState(policy.mode),
     [limit, setLimit] = useState((policy.limit_minor / 100).toString()),
-    [confirm, setConfirm] = useState(false);
+    [preview, setPreview] = useState<PolicyPreview | null>(null),
+    [loadingPreview, setLoadingPreview] = useState(false),
+    [previewError, setPreviewError] = useState("");
   const amount = parsedMinor(limit);
   return (
     <div className="detail-columns">
@@ -163,14 +167,23 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
         </div>
         <form
           className="panel-pad form"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (amount !== null) setConfirm(true);
+            if (amount === null || loadingPreview) return;
+            setLoadingPreview(true);
+            setPreviewError("");
+            try {
+              setPreview(await previewPolicy(data, mode, amount));
+            } catch (error) {
+              setPreviewError(error instanceof Error ? error.message : "Не удалось рассчитать изменения");
+            } finally {
+              setLoadingPreview(false);
+            }
           }}
         >
           <label>
             Режим работы
-            <select value={mode} onChange={(e) => setMode(e.target.value)}>
+            <select disabled={loadingPreview} value={mode} onChange={(e) => setMode(e.target.value)}>
               {Object.entries(modes).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -181,6 +194,7 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
           <label>
             Лимит одного действия, {policy.currency}
             <input
+              disabled={loadingPreview}
               value={limit}
               inputMode="decimal"
               onChange={(e) => setLimit(e.target.value)}
@@ -192,13 +206,15 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
             className="primary"
             disabled={
               busy ||
+              loadingPreview ||
               amount === null ||
-              amount < 1 ||
+              amount < 1 || amount > 1e12 ||
               (mode === policy.mode && amount === policy.limit_minor)
             }
           >
-            Проверить изменения
+            {loadingPreview ? "Вычисляем…" : "Проверить изменения"}
           </button>
+          {previewError && <p role="alert">{previewError}</p>}
         </form>
       </section>
       <section className="panel">
@@ -219,28 +235,33 @@ export function PolicyPanel({ data, run, busy }: { data: Workspace; run: Command
           ))}
         </dl>
       </section>
-      {confirm && amount !== null && (
-        <Modal title="Изменение полномочий" onClose={() => setConfirm(false)}>
+      {preview && amount !== null && (
+        <Modal title="Изменение полномочий" onClose={() => setPreview(null)}>
           <div className="panel-pad">
             <p>
-              {modes[policy.mode]} → <strong>{modes[mode]}</strong>
+              {modes[preview.current_mode]} → <strong>{modes[mode]}</strong>
             </p>
             <p>
-              {money(policy.limit_minor, policy.currency)} →{" "}
+              {money(preview.current_limit_minor, preview.currency)} →{" "}
               <strong>{money(amount, policy.currency)}</strong>
             </p>
+            <dl className="receipt">
+              <div><dt>Можно согласовать сейчас</dt><dd>{preview.current.count} · {money(preview.current.amount_minor, preview.currency)}</dd></div>
+              <div><dt>После изменения</dt><dd>{preview.proposed.count} · {money(preview.proposed.amount_minor, preview.currency)}</dd></div>
+              <div><dt>Согласования к отзыву</dt><dd>{preview.revoked_approvals}</dd></div>
+            </dl>
             <div className="button-group">
               <button
                 className="primary"
                 disabled={busy}
                 onClick={async () => {
-                  if (await run("policy", { mode, limit_minor: amount }, "Политика обновлена"))
-                    setConfirm(false);
+                  await run("policy", { mode, limit_minor: amount, expected_version: preview.version }, "Политика обновлена");
+                  setPreview(null);
                 }}
               >
                 Применить политику
               </button>
-              <button className="secondary-btn" onClick={() => setConfirm(false)}>
+              <button className="secondary-btn" onClick={() => setPreview(null)}>
                 Отмена
               </button>
             </div>

@@ -33,6 +33,7 @@ class UpdatePolicyCommand:
     profile: str
     mode: str
     limit_minor: int
+    expected_version: int | None = None
 
 
 @dataclass(frozen=True)

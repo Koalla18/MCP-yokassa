@@ -301,3 +301,29 @@ def test_https_cookie_secure_flag_origin_downgrade_and_trusted_host(pg_database_
         bad_host = c.get(ROOT, headers={"Host": "untrusted.example"})
         assert bad_host.status_code == 400
 
+
+
+def test_policy_preview_and_stale_apply_are_atomic(pg_database_url):
+    with opened(pg_database_url) as c:
+        action = sign(c)
+        before = c.get(ROOT).json()
+        policy = {"mode": "assisted", "limit_minor": 500000}
+        preview = post(c, "policy/preview", policy)
+        preview.raise_for_status()
+        result = preview.json()
+        assert result["current"] == {"count": 1, "amount_minor": 490000}
+        assert result["proposed"] == {"count": 1, "amount_minor": 490000}
+        assert result["revoked_approvals"] == 1
+        after = c.get(ROOT).json()
+        for field in ("policy", "actions", "activity", "payments", "metrics"):
+            assert after[field] == before[field]
+        assert after["actions"][0]["id"] == action
+        newer = post(c, "policy", {"mode": "shadow", "limit_minor": 1000}).json()
+        stale = post(c, "policy", dict(policy, expected_version=result["version"]))
+        assert stale.status_code == 409
+        assert c.get(ROOT).json()["policy"] == newer["policy"]
+        fresh = post(c, "policy/preview", policy).json()
+        assert fresh["current"]["count"] == 0
+        updated = post(c, "policy", dict(policy, expected_version=fresh["version"])).json()
+        assert updated["policy"]["limit_minor"] == 500000
+        assert sum(case["capabilities"]["can_approve"] for case in updated["cases"]) == fresh["proposed"]["count"]

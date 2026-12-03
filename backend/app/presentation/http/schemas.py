@@ -20,9 +20,13 @@ class Approval(Body):
     currency: Literal["RUB"]
 
 
-class PolicyChange(Body):
+class PolicyPreview(Body):
     mode: Literal["assisted", "shadow", "monitor"]
     limit_minor: MinorAmount
+
+
+class PolicyChange(PolicyPreview):
+    expected_version: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class ImportRow(Body):

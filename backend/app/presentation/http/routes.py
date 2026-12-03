@@ -13,7 +13,7 @@ from ...application.dto import (
     UpdatePolicyCommand,
 )
 from .auth import ActorSession
-from .schemas import Approval, Body, BusinessImport, NewProfile, PolicyChange
+from .schemas import Approval, Body, BusinessImport, NewProfile, PolicyChange, PolicyPreview
 
 
 def build_router(container, session_dep) -> APIRouter:
@@ -46,10 +46,14 @@ def build_router(container, session_dep) -> APIRouter:
         await container.scan_business_payments.execute(profile, automatic=False)
         return container.get_overview.execute(profile, csrf_token=actor.csrf_token)
 
+    @router.post(base + "/policy/preview")
+    def preview_policy(profile: str, body: PolicyPreview, actor: ActorSession = Depends(session_dep)):
+        return container.get_overview.preview_policy(UpdatePolicyCommand(profile, body.mode, body.limit_minor))
+
     @router.post(base + "/policy")
     def set_policy(profile: str, body: PolicyChange, actor: ActorSession = Depends(session_dep)):
         container.update_policy.execute(
-            UpdatePolicyCommand(profile=profile, mode=body.mode, limit_minor=body.limit_minor)
+            UpdatePolicyCommand(profile, body.mode, body.limit_minor, body.expected_version)
         )
         return container.get_overview.execute(profile, csrf_token=actor.csrf_token)
 

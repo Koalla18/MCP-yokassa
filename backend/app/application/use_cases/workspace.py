@@ -1,10 +1,11 @@
 """Workspace overview, policy management, synthetic business import, and custom profile use cases."""
 
+from dataclasses import replace
 from datetime import datetime
 import hashlib
 
 from ...domain.errors import ConflictError, PermissionDeniedError
-from ...domain.models import RecoveryAction
+from ...domain.models import ReconciledItem, RecoveryAction
 from ...domain.policy import (
     CLAIM_TIMEOUT_SECONDS,
     canonical_encode,
@@ -14,7 +15,7 @@ from ...domain.policy import (
 )
 from ...domain.reconciliation import reconcile_snapshot
 from ..dto import CreateProfileCommand, ImportBusinessDataCommand, UpdatePolicyCommand
-from ..ports import Clock, LLMProvider, UnitOfWorkFactory
+from ..ports import Clock, LLMProvider, UnitOfWork, UnitOfWorkFactory
 from .execution import expire_stale_actions
 
 
@@ -47,6 +48,41 @@ class GetBusinessOverview:
         self._llm = llm_provider
         self._model_tag = model_tag
 
+    def _model_allows(self, uow: UnitOfWork, profile: str, case: ReconciledItem) -> bool:
+        if not self._model_tag or case.disposition != "collect":
+            return True
+        fp = investigation_fingerprint(case, self._model_tag)
+        record = uow.investigations.find_by_fingerprint(profile, case.id, fp)
+        return bool(record and not record.get("failure")
+                    and record.get("investigation", {}).get("proposed_action") == "request_payment_approval")
+
+    def preview_policy(self, cmd: UpdatePolicyCommand) -> dict:
+        with self._uow.begin(write=False) as uow:
+            ws = uow.workspaces.get(cmd.profile)
+            proposed = replace(ws.policy, mode=cmd.mode, limit_minor=cmd.limit_minor)
+            now = self._clock.timestamp()
+            actions = [a for a in uow.actions.list_for_profile(cmd.profile)
+                       if a.status != "approved" or a.expires > now]
+            after = [a for a in actions if a.status != "approved"] if proposed != ws.policy else actions
+            totals = {"current": {"count": 0, "amount_minor": 0}, "proposed": {"count": 0, "amount_minor": 0}}
+            for case in reconcile_snapshot(ws.source).cases:
+                if case.disposition != "collect":
+                    continue
+                model_allows = self._model_allows(uow, cmd.profile, case)
+                for name, policy, open_actions in (("current", ws.policy, actions), ("proposed", proposed, after)):
+                    caps = compute_case_capabilities(
+                        case=case, source=ws.source, policy=policy, actions=open_actions,
+                        model_tag=self._model_tag, has_approved_model_investigation=model_allows,
+                    )
+                    if caps.can_approve:
+                        totals[name]["count"] += 1
+                        totals[name]["amount_minor"] += case.balance_minor
+            return {
+                "profile": cmd.profile, "currency": ws.policy.currency, "version": ws.policy.version,
+                "current_mode": ws.policy.mode, "current_limit_minor": ws.policy.limit_minor,
+                "revoked_approvals": len(actions) - len(after), **totals,
+            }
+
     def execute(self, profile: str, *, csrf_token: str = "") -> dict:
         # Read-only fast path: only open a write transaction if stale actions actually need expiring.
         with self._uow.begin(write=False) as uow:
@@ -73,22 +109,9 @@ class GetBusinessOverview:
 
             case_dicts: list[dict] = []
             for case in reconciled.cases:
-                has_approved_model = True
-                if self._model_tag:
-                    fp = investigation_fingerprint(case, self._model_tag)
-                    latest = uow.investigations.find_by_fingerprint(profile, case.id, fp)
-                    has_approved_model = (
-                        latest is not None
-                        and not latest.get("failure")
-                        and latest.get("investigation", {}).get("proposed_action") == "request_payment_approval"
-                    )
                 caps = compute_case_capabilities(
-                    case=case,
-                    source=source,
-                    policy=ws.policy,
-                    actions=actions,
-                    model_tag=self._model_tag,
-                    has_approved_model_investigation=has_approved_model,
+                    case=case, source=source, policy=ws.policy, actions=actions, model_tag=self._model_tag,
+                    has_approved_model_investigation=self._model_allows(uow, profile, case),
                 )
                 row = case.to_dict()
                 row["capabilities"] = caps.to_dict()
@@ -214,6 +237,8 @@ class UpdatePolicy:
 
     def execute(self, cmd: UpdatePolicyCommand) -> bool:
         with self._uow.begin(write=True) as uow:
+            if cmd.expected_version is not None and uow.workspaces.get(cmd.profile).policy.version != cmd.expected_version:
+                raise ConflictError("Политика уже изменилась. Повторите предварительный расчёт.", code="stale_policy")
             changed = uow.workspaces.update_policy(cmd.profile, cmd.mode, cmd.limit_minor)
             if changed:
                 uow.actions.expire_approved_for_profile(cmd.profile)
