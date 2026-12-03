@@ -11,10 +11,11 @@ import time
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 from backend.app.main import create_app
+from tests.isolated_postgres import temporary_database
 
 
 @contextmanager
-def server(database_url: str | None = None):
+def server(database_url: str):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         app = create_app(database_url=database_url, monitoring=False, auto_migrate=True)
@@ -66,6 +67,15 @@ def check(url, output, channel):
         page = browser.new_page(viewport={"width":1440,"height":1000},locale="ru-RU")
         errors = []
         page.on("pageerror",lambda exc: errors.append(str(exc)))
+        config = page.request.get(f"{url.rstrip('/')}/api/config")
+        if not config.ok or config.json().get("mode") != "FIXTURE":
+            raise RuntimeError("Browser acceptance requires a synthetic FIXTURE workspace.")
+        workspace = page.request.get(f"{url.rstrip('/')}/api/workspace/studio")
+        if not workspace.ok or not any(
+            entry["name"] == "Модель расследований" and entry["status"] == "RULES"
+            for entry in workspace.json()["integrations"]
+        ):
+            raise RuntimeError("Browser acceptance requires offline investigation rules.")
         page.goto(url)
         expect(page.get_by_role("heading",name="Финансовый обзор")).to_be_visible()
         expect(page.get_by_text("BR-1048",exact=False).first).to_be_visible()
@@ -120,13 +130,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--channel", default="chrome", help="Use chrome, msedge or chromium installed by Playwright")
-    parser.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="PostgreSQL DATABASE_URL")
+    parser.add_argument("--database-url", default=os.getenv("TEST_DATABASE_URL"), help="Test connection with CREATEDB for a disposable database")
     parser.add_argument("--url", help="Existing running application URL (for example http://localhost:8080)")
     args = parser.parse_args()
     if args.url:
         check(args.url, args.screenshot, args.channel)
     else:
-        with server(args.database_url) as url:
+        if not args.database_url:
+            parser.error("Set TEST_DATABASE_URL or pass --database-url for an isolated run.")
+        with temporary_database(args.database_url) as db_url, server(db_url) as url:
             check(url, args.screenshot, args.channel)
     print(
         "Browser journey passed: stage comparison, scan, investigation, approval, "

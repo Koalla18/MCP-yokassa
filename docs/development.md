@@ -73,7 +73,7 @@ npm --prefix frontend run dev
    - `python -m evaluations.blind --open --modes A --seeds 17 23 41 --output /tmp/eval.json && python -m evaluations.score /tmp/eval.json --open`
 4. **Frontend и браузерный E2E**:
    - `npm --prefix frontend test && npm --prefix frontend run build`
-   - Опциональный Playwright-сценарий: `python tests/browser_journey.py --url http://localhost:8080` (или с `--database-url "$DATABASE_URL"`).
+   - Браузерный прогон в CI использует PostgreSQL 17 и Chromium. Локально соберите SPA командой `npm --prefix frontend run build` и запустите `python -m tests.browser_journey --channel chrome` с `TEST_DATABASE_URL` тестовой роли. Каждый прогон создаёт и удаляет собственную базу. Опция `--url` предназначена для отдельно подготовленного синтетического стенда с режимом RULES и меняет его тестовые записи.
 
 ## Как безопасно расширять систему
 
