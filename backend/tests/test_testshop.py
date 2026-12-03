@@ -156,6 +156,7 @@ def test_shop_and_fixture_databases_cannot_be_reused(pg_database_url):
         pass
 
 
+@pytest.mark.postgres
 @pytest.mark.parametrize("regression", ["missing", "pending"])
 def test_terminal_payment_survives_incomplete_provider_scan(setup, monkeypatch, regression):
     client, gateway = setup
