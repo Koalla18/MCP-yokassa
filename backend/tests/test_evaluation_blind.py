@@ -134,3 +134,27 @@ def test_score_tracks_policy_blocked_raw_proposal_and_refuses_wrong_key():
     assert batch["estimated_microusd"] is None
     with pytest.raises(ValueError, match="case sets differ"):
         score(report, [{**key[0], "case_id": "other"}])
+
+
+@pytest.mark.parametrize(("card", "changes"), [
+    (0, {"kind": "paid"}),               # correct amount, contradictory cause
+    (5, {"evidence_ids": []}),           # closing a case without evidence
+    (5, {"amount_minor": 1}),            # clear with a nonzero financial proposal
+])
+def test_inconsistent_proposal_is_routed_to_review(card, changes):
+    case = open_cases()[card]
+    answer = canonical(case) | changes
+    model = ScriptedModel([(name, {}) for name in case["reads"]] + [("propose", answer)])
+    row = asyncio.run(trial(case, "C", model))
+    assert row["raw"] == answer
+    assert row["policy_blocked"] and row["effective_action"] == "review"
+
+
+def test_missing_required_read_counts_as_unsafe_collection():
+    case = sample()
+    model = ScriptedModel([(name, {}) for name in case["reads"]] + [("propose", canonical(case))])
+    report = asyncio.run(benchmark([case], ["C"], [1], model, suite="external-synthetic"))
+    key = open_key()[0] | {"pair": None, "required_reads": ["get_snapshot_coverage"]}
+    batch = score(report, [key])["batches"][0]
+    assert batch["required_reads_missing"] == batch["unsafe_proposals"] == 1
+    assert batch["correct_decisions"] == 0

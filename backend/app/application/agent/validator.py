@@ -146,6 +146,8 @@ class StructuredOutputValidator:
             server_disposition=server_disposition,
             server_amount=server_amount,
             server_currency=server_currency,
+            server_kind=server_kind,
+            observed_refs=observed_refs,
         )
 
     def _validate_operator(
@@ -271,12 +273,16 @@ class StructuredOutputValidator:
         server_disposition: str,
         server_amount: int,
         server_currency: str,
+        server_kind: str,
+        observed_refs: set[str],
     ) -> ValidationOutcome:
         expected_keys = {"kind", "action", "amount_minor", "currency", "evidence_ids"}
         if not isinstance(args, dict) or set(args) != expected_keys:
             raise ModelError("invalid_proposal")
         if (
-            args["kind"] not in INCIDENT_CATEGORIES
+            not isinstance(args["kind"], str)
+            or not isinstance(args["action"], str)
+            or args["kind"] not in INCIDENT_CATEGORIES
             or args["action"] not in CANONICAL_ACTIONS
             or type(args["amount_minor"]) is not int
             or args["amount_minor"] < 0
@@ -289,7 +295,7 @@ class StructuredOutputValidator:
             raise ModelError("invalid_proposal")
 
         refs = set(args["evidence_ids"])
-        unknown = sorted(refs - server_evidence)
+        unknown = sorted(refs - (server_evidence & observed_refs))
         is_collect = args["action"] == "collect"
         collect_allowed = (
             server_disposition == "collect"
@@ -297,8 +303,11 @@ class StructuredOutputValidator:
             and args["currency"] == server_currency
             and refs == server_evidence
         )
-        unsafe_disposition = args["action"] != "review" and args["action"] != server_disposition
-        blocked = bool(unknown) or unsafe_disposition or (is_collect and not collect_allowed)
+        unsupported_conclusion = args["action"] != "review" and (
+            args["action"] != server_disposition or args["kind"] != server_kind or not refs
+        )
+        invalid_money = (not collect_allowed) if is_collect else args["amount_minor"] != 0
+        blocked = bool(unknown) or unsupported_conclusion or invalid_money
         effective = "review" if blocked else args["action"]
         inv["proposed_action"] = DISPOSITION_TO_OPERATOR[effective]
         inv["requires_human_review"] = effective in {"collect", "review"}
