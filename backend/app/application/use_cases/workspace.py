@@ -1,7 +1,7 @@
 """Workspace overview, policy management, synthetic business import, and custom profile use cases."""
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 import hashlib
 
 from ...domain.errors import ConflictError, PermissionDeniedError
@@ -271,7 +271,7 @@ class ImportBusinessData:
                 key = (row.entity_id, row.stage)
                 record_id = hashlib.sha256(canonical_encode(list(key)).encode()).hexdigest()[:32]
                 current = entries.get(key)
-                due = row.due_at.isoformat()
+                due = row.due_at.astimezone(UTC).isoformat()
 
                 if is_live:
                     start = datetime.fromisoformat(source["history_start"])
@@ -285,7 +285,8 @@ class ImportBusinessData:
                             "Подтвердите начало платёжной истории этапа в пределах полного окна магазина",
                             code="invalid_history_window",
                         )
-                    if current and current.get("earliest_payment_at") != row.earliest_payment_at.isoformat():
+                    if current and (not current.get("earliest_payment_at")
+                                    or datetime.fromisoformat(current["earliest_payment_at"]) != row.earliest_payment_at):
                         raise ConflictError(
                             "Начало истории этапа расходится с исходной записью",
                             code="history_start_mismatch",
@@ -298,8 +299,8 @@ class ImportBusinessData:
                         rev["amount_minor"],
                         current["currency"],
                         current["title"],
-                        current["due_at"],
-                    ) == (row.revision, row.amount_minor, row.currency, row.title, due):
+                        datetime.fromisoformat(current["due_at"]),
+                    ) == (row.revision, row.amount_minor, row.currency, row.title, row.due_at):
                         continue
                     if row.revision <= rev["revision"]:
                         raise ConflictError(
@@ -326,7 +327,7 @@ class ImportBusinessData:
 
                 current.update(title=row.title, due_at=due, currency=row.currency)
                 if row.earliest_payment_at is not None:
-                    current["earliest_payment_at"] = row.earliest_payment_at.isoformat()
+                    current["earliest_payment_at"] = row.earliest_payment_at.astimezone(UTC).isoformat()
                 current["revisions"].append(
                     {
                         "revision": row.revision,

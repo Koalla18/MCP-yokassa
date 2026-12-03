@@ -177,6 +177,10 @@ def test_import_atomic_idempotent_and_user_cannot_supply_authority(pg_database_u
     with opened(pg_database_url) as c:
         target = "ob:IM-55:full"
         added = post(c, "import", {"rows": [IMPORT]}).json()
+        zoned = dict(IMPORT, due_at="2026-12-01T15:00:00+03:00")
+        replay = post(c, "import", {"rows": [zoned]})
+        assert replay.status_code == 200
+        assert replay.json()["activity"] == added["activity"]
         assert target in {r["id"] for r in added["cases"]}
         assert post(c, "import", {"rows": [IMPORT]}).json()["activity"] == added["activity"]
         result = post(c, "import", {"rows": [dict(IMPORT, entity_id="SHOULDROLLBACK"), dict(IMPORT, amount_minor=1)]})
