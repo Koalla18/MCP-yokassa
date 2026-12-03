@@ -124,6 +124,7 @@ export function App() {
     return () => window.removeEventListener("hashchange", h);
   }, []);
   useEffect(() => {
+    if (profile) return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -141,7 +142,7 @@ export function App() {
       }
     })();
     return () => controller.abort();
-  }, [retry]);
+  }, [profile, retry]);
   useEffect(() => {
     if (!profile) return;
     const controller = new AbortController();
