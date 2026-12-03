@@ -74,6 +74,7 @@
   - `make lint` (`ruff check backend/ scripts/ evaluations/`)
   - `make test-unit` (`pytest -q -m "not postgres" backend/tests`)
   - `make test-backend` (`TEST_DATABASE_URL=... pytest -q backend/tests`, тестовая роль с `CREATEDB` создаёт отдельную временную БД)
+  - Автономная приёмка использует `python -m tests.browser_journey` и `python -m tests.recovery_journey`. Для обеих команд задайте `TEST_DATABASE_URL`. Для браузера сначала соберите frontend. Сценарии оператора и фактические результаты находятся в [протоколе](docs/acceptance.md).
   - `make test-frontend` (`npm --prefix frontend test && npm --prefix frontend run build`)
   - `python -m evaluations.open_regression --seed 42`
 - **Git и ветки**:
