@@ -69,6 +69,8 @@ jobs:
           python -m backend.app.presentation.cli migrate
           python -m backend.app.presentation.cli seed
           python -m backend.app.presentation.cli overview --profile studio > /dev/null
+      - name: Restore a pending fixture payment and verify it in fresh processes
+        run: python -m tests.recovery_journey --postgres-container "${{ job.services.postgres.id }}"
       - name: Run full pytest suite against PostgreSQL 17.5
         run: python -m pytest -q backend/tests
       - uses: actions/setup-node@v4
